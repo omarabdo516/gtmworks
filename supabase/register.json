@@ -33,6 +33,10 @@
    "group": "people",
    "why": "The Agents an invited person will see beside the main Agent, moved onto the Member when the link is used."
   },
+  "company_guests": {
+   "group": "people",
+   "why": "A Guest of a Company: a person with no Role there whom a board Admin invited to its Plan boards, since when, by which link, and when an Administrator removed them (#1371)."
+  },
   "company_links": {
    "group": "people",
    "why": "An invite or password link to a Company: who made it, its Role, when it ends and whether it was used; only its hash is kept."
@@ -573,6 +577,9 @@
     },
     "join_requests": {
      "why": "Members of the Company who asked to be on a Plan board, until one of its Admins answers (#1370)."
+    },
+    "guest_invitations": {
+     "why": "The board and role a Guest link of gtmworks's was made for, kept until the Guest who claims it lands on that board (#1371)."
     }
    }
   }

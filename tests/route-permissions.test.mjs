@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { globSync, readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { actionPermissions, beyondRole, outsideCompany, permission, permitted, requiredFor, roleOrder, routePermissions } from '../lib/route-permissions.mjs';
+import { actionPermissions, besideRole, beyondRole, outsideCompany, permission, permitted, requiredFor, roleOrder, routePermissions } from '../lib/route-permissions.mjs';
 
 // Rule b of 2026-11-13: every server route and server action is in one table (lib/route-permissions.mjs), anything
 // missing needs Owner, and the role is read from the database on every request.
@@ -97,7 +97,7 @@ test('a route or action added without a table entry is reported, and needs Owner
 });
 
 test('every table entry names a known level, and no route or action in it is gone from the tree', () => {
-  const known = new Set([...roleOrder, ...outsideCompany, ...beyondRole]);
+  const known = new Set([...roleOrder, ...outsideCompany, ...beyondRole, ...besideRole]);
   for (const entry of [...Object.values(routePermissions).flatMap(Object.values), ...Object.values(actionPermissions).flatMap(value => typeof value === 'string' ? [value] : Object.values(value))]) assert.ok(known.has(entry), entry);
   assert.deepEqual(Object.keys(routePermissions).filter(file => !routeFiles().includes(file)), []);
   const actions = actionFiles().flatMap(file => exportedActions(read(file)));
@@ -177,4 +177,23 @@ test('the Engine dashboard is for an Administrator of the Company who is the ins
  // No place in the Company refuses the install owner too, and a failed read of the flag is a failure, never a yes.
  assert.equal(await permitted({ ...members([]).db, rpc: async () => ({ data: true, error: null }) }, 'installOwner', company), false);
  assert.equal(await permission({ ...members(['owner']).db, rpc: async () => ({ data: null, error: { message: 'down' } }) }, 'installOwner', company), 'failed');
+});
+
+// #1371: the Plan board Add-on is a Guest's of the Company as well as every Member's; a Guest reaches nothing else, and a
+// failed read of their standing is a failure, never a yes.
+test('a Guest of the Company reaches the Plan board alone, and every Member reaches it too', async () => {
+ const company = '10000000-0000-0000-0000-000000000001';
+ const addon = requiredFor(routePermissions, 'app/c/[slug]/plan/addon/[[...path]]/route.ts', 'POST');
+ assert.equal(addon, 'guest');
+ const guest = standing => ({ ...members([]).db, rpc: async (name, args) => { assert.equal(name, 'is_company_guest'); assert.deepEqual(args, { c: company }); return standing; } });
+ assert.equal(await permission(guest({ data: true, error: null }), addon, company), 'allowed');
+ assert.equal(await permission(guest({ data: false, error: null }), addon, company), 'refused');
+ assert.equal(await permission(guest({ data: null, error: { message: 'down' } }), addon, company), 'failed');
+ for (const role of roleOrder) assert.equal(await permission(members([role]).db, addon, company), 'allowed', role);
+ // Every other route of the Company stays a Member's: a Guest is never asked about, and refused.
+ const never = { ...members([]).db, rpc: async () => assert.fail('a Guest is asked about for the Plan board alone') };
+ for (const file of Object.keys(routePermissions).filter(file => file.startsWith('app/c/') && !file.includes('/plan/addon/'))) {
+  for (const method of Object.keys(routePermissions[file])) assert.notEqual(await permission(never, requiredFor(routePermissions, file, method), company), 'allowed', `${file} ${method}`);
+ }
+ assert.deepEqual(Object.entries(routePermissions).filter(([, entry]) => Object.values(entry).includes('guest')).map(([file]) => file), ['app/c/[slug]/plan/addon/[[...path]]/route.ts']);
 });

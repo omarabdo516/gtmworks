@@ -1,7 +1,7 @@
 import { notFound, redirect } from 'next/navigation';
 import { getI18n } from '@/lib/i18n-server';
 import { companyReader } from '@/lib/company-reader';
-import { planBoardOn, planBoardPrefix, planBoardPublic, planBoardRuns } from '@/lib/plan-board-gate.mjs';
+import { companyByAddress, planBoardGuestReads, planBoardOn, planBoardPrefix, planBoardPublic, planBoardRuns } from '@/lib/plan-board-gate.mjs';
 import { supabase } from '@/lib/supabase';
 import Page from '@/app/page-frame';
 import { PlanBoardFrame } from './plan-frame';
@@ -14,15 +14,29 @@ import { PlanBoardFrame } from './plan-frame';
 // is not on for (#1367), is the missing page. A board's address is also a public board's (#1370): opened by someone who is
 // no Member of the Company, signed in or not, while the board is public, it is the Add-on's page alone, read only, with no
 // frame of gtmworks's around it; any other board's address goes to sign-in or the missing page as before.
+// A Guest of the Company (#1371) has no Role there, so no Shell: no Conversations, no Agents, no settings. Every address of
+// the Plan board is the Add-on's page alone for them, which shows them the boards they are on and nothing else.
 export default async function PlanBoardPage({params,searchParams}:{params:Promise<{slug:string,path?:string[]}>,searchParams:Promise<Record<string,string|string[]|undefined>>}) {
  const {slug,path=[]}=await params;
  const query=new URLSearchParams(Object.entries(await searchParams).flatMap(([name,value])=>(Array.isArray(value)?value:value===undefined?[]:[value]).map(one=>[name,one]))).toString();
  const page=`${path.map(segment=>`/${encodeURIComponent(segment)}`).join('')}${query?`?${query}`:''}`;
- const reader=await companyReader(slug);
- if(!reader?.company&&path.length===2&&path[0]==='b'&&await planBoardPublic(await supabase(),slug,path[1])) {
+ /** The frame with nothing of the Company around it: a Guest's, or a public board's read signed out. */
+ const alone=async()=>{
   const {t}=await getI18n();
   return <div className="h-dvh"><PlanBoardFrame title={t('planBoard')} frame={`/c/${slug}/plan`} addon={planBoardPrefix(slug)} page={page}/></div>;
+ };
+ const reader=await companyReader(slug);
+ if(reader&&!reader.company&&planBoardRuns()) {
+  const db=await supabase();
+  const guestOf=await companyByAddress(db,slug);
+  if(guestOf?.guest&&await planBoardOn(db,guestOf.id)) {
+   // Their boards' list, and a board they are on; any other address is the missing page, as inside.
+   const theirs=path.length===0||(path.length===2&&path[0]==='b'&&await planBoardGuestReads(db,slug,reader.user.id,path[1]));
+   if(!theirs) notFound();
+   return alone();
+  }
  }
+ if(!reader?.company&&path.length===2&&path[0]==='b'&&await planBoardPublic(await supabase(),slug,path[1])) return alone();
  if(!reader) redirect(`/sign-in?next=${encodeURIComponent(`/c/${slug}/plan${page}`)}`);
  if(!reader.company||!planBoardRuns()||!await planBoardOn(await supabase(),reader.company.id)) notFound();
  const {t}=await getI18n();

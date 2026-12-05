@@ -12,7 +12,8 @@ const onHashChange=(changed:()=>void)=>{ window.addEventListener('hashchange',ch
 const browserSupabase=async()=>(await import('@/lib/browser-supabase')).browserSupabase();
 export type JoinInvalid='setupInvalid'|'passwordTooShort'|'passwordsDoNotMatch'|'inviteLinkEmailTaken'|'couldNotSignIn';
 type Checked={code:string,state:'open'|'refused',company?:string,role?:string,member?:boolean};
-const roles=new Set(inviteRoleKeys);
+// An invite link's Role, or a Guest link's (#1371), which gives no Role.
+const roles=new Set([...inviteRoleKeys,'guest']);
 
 // An Invite link's page (#950, ADR 0019). Its secret sits after `#`, so the page reads it from the fragment and sends
 // it only in a request body. It first asks the server whether the link is open, and which Company and Role it gives;
@@ -68,7 +69,7 @@ export default function JoinForm({invalid,signIn=false}:{invalid?:JoinInvalid,si
  }
  if(signingIn) return <>
   <form onSubmit={joinWithAccount} className="mt-6 space-y-4">
-   <p className="text-sm"><bdi>{t('joinCompanyAs',checked.company??'',t(checked.role??''))}</bdi></p>
+   <p className="text-sm"><bdi>{checked.role==='guest'?t('joinCompanyAsGuest',checked.company??''):t('joinCompanyAs',checked.company??'',t(checked.role??''))}</bdi></p>
    <label className="block text-xs text-muted-foreground">{t('email')}<Input className="field max-md:min-h-11" dir="ltr" name="email" type="email" autoComplete="email" required maxLength={254}/></label>
    <label className="block text-xs text-muted-foreground">{t('password')}<Input className="field max-md:min-h-11" dir="ltr" name="password" type="password" autoComplete="current-password" required/></label>
    {signInError && <p role="alert">{t(signInError)}</p>}
@@ -83,7 +84,7 @@ export default function JoinForm({invalid,signIn=false}:{invalid?:JoinInvalid,si
   </form>
  </>;
  return <form action="/join/submit" method="post" onSubmit={()=>setPending(true)} className="mt-6 space-y-4">
-  <p className="text-sm"><bdi>{t('joinCompanyAs',checked.company??'',t(checked.role??''))}</bdi></p>
+  <p className="text-sm"><bdi>{checked.role==='guest'?t('joinCompanyAsGuest',checked.company??''):t('joinCompanyAs',checked.company??'',t(checked.role??''))}</bdi></p>
   <input type="hidden" name="language" value={language}/>
   <input type="hidden" name="code" value={code}/>
   <label className="block text-xs text-muted-foreground">{t('yourName')}<Input className="field max-md:min-h-11" dir="auto" name="name" autoComplete="name" required maxLength={120}/></label>

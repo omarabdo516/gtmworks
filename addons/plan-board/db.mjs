@@ -1,9 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { adminsAlone, uuid } from './contract.mjs';
+import { adminsAlone, guest, uuid } from './contract.mjs';
 import { Refused } from './refused.mjs';
 import { firstLabels, isColour } from './labels.mjs';
 import { isZone, nextDue, reminders, repeats } from './dates.mjs';
@@ -111,9 +111,10 @@ const cardColumns=`c.id,c.list_id as "list",c.name,c.position,c.start_at as "sta
 const labelColumns='id,name,colour';
 /**
  * Whether the person `p` (a row of plan_board.people) reads the board $2 (#1370): any board but a private one, which only
- * its members and the Company's Administrators read. The people a Plan card's members are picked from (#1372).
+ * its members and the Company's Administrators read; a Guest reads the boards they are on alone (#1371). The people a Plan
+ * card's members are picked from (#1372).
  */
-const readsBoard=`(p.role='owner' or exists(select 1 from plan_board.boards b where b.id=$2 and b.visibility<>'private')
+const readsBoard=`(p.role='owner' or (p.role<>'guest' and exists(select 1 from plan_board.boards b where b.id=$2 and b.visibility<>'private'))
  or exists(select 1 from plan_board.members m where m.board_id=$2 and m.person_id=p.person_id))`;
 /** A date as the API sends it: ISO 8601 or null. @param {Date|null} at */
 const iso=at=>at?at.toISOString():null;
@@ -188,13 +189,20 @@ const boardOf=row=>({id:row.id,name:row.name,madeAt:row.made_at.toISOString(),vi
 // Company Administrator acts as Admin on every board of the Company, whether on it or not; a Company Viewer is at most
 // an Observer, whatever role they were given. Who is not on a board reads it when it is the Company's (a Member of the
 // Company) or public (anyone with its address), and may ask to join it; a private board is the missing page to them.
+// A Guest (#1371) reads the boards they are on alone, as a Member or an Observer: every other board, public or the
+// Company's, is the missing page to them, and they ask to join none.
 /** A board's roles, from the strongest. */
 const boardRoles=Object.freeze(/** @type {const} */(['admin','member','observer']));
 /** @typedef {typeof boardRoles[number]} BoardRole */
 /** A board's visibilities. */
 const visibilities=Object.freeze(/** @type {const} */(['private','company','public']));
-/** The strongest role a person of a Company Role may be given on a board. @param {string} companyRole @param {BoardRole} role @returns {BoardRole} */
-const cappedRole=(companyRole,role)=>companyRole==='viewer'?'observer':role;
+/**
+ * The strongest role a person of a Company Role may be given on a board: a Viewer an Observer, a Guest (#1371) a Member.
+ * @param {string} companyRole @param {BoardRole} role @returns {BoardRole}
+ */
+const cappedRole=(companyRole,role)=>companyRole==='viewer'?'observer':companyRole===guest&&role==='admin'?'member':role;
+/** Why a role is refused to a person of a Company Role. @param {string} companyRole */
+const roleRefused=companyRole=>new Refused(400,companyRole===guest?'guestNotAdmin':'viewerObserverOnly');
 /**
  * The role a person acts in on a board, from the role they were given there and their Role in the Company: a Company
  * Administrator acts as Admin, a Company Viewer as an Observer at most. @param {string|null|undefined} companyRole @param {BoardRole} role @returns {BoardRole}
@@ -221,7 +229,7 @@ async function accessOf(db,by,id,{lock=false}={}) {
  board.member=member;
  /** @type {BoardRole|null} */
  const role=by.role==='owner'?'admin':board.member?cappedRole(by.role,board.member):null;
- const reads=role!==null||board.visibility==='public'||(board.visibility==='company'&&by.role!=='visitor');
+ const reads=role!==null||(by.role!==guest&&(board.visibility==='public'||(board.visibility==='company'&&by.role!=='visitor')));
  return {id:board.id,name:board.name,visibility:board.visibility,role,member:Boolean(board.member),reads};
 }
 /** The board when the person reads it; the missing page otherwise. @param {Connection} db @param {Asker} by @param {string} id */
@@ -235,8 +243,8 @@ const readBoard=async(db,by,id)=>{
  * make the change, the missing page when they do not read it.
  * @param {Connection} db @param {Asker} by @param {string} id @param {'member'|'admin'} least
  */
-const boardFor=async(db,by,id,least)=>{
- const access=await accessOf(db,by,id,{lock:true});
+const boardFor=async(db,by,id,least,lock=true)=>{
+ const access=await accessOf(db,by,id,{lock});
  if(!access.reads) throw notFound();
  if(access.role!=='admin'&&(least==='admin'||access.role!=='member')) throw new Refused(403,least==='admin'?'adminOnly':'readOnly');
  return access;
@@ -247,8 +255,8 @@ const roleOf=(value,allowed=boardRoles)=>{
  return /** @type {BoardRole} */(value);
 };
 /**
- * A person of the Company, by their id or by their email typed whole, with their Role in the Company; refused when the
- * Company has nobody so (Guests from outside the Company come with #1371).
+ * A person of the Company, by their id or by their email typed whole, with their Role in the Company ('guest' for a Guest
+ * of it, #1371); refused when the Company has nobody so, whom an Admin invites as a Guest instead (inviteGuest).
  * @param {Connection} db @param {Asker} by @param {{person?:unknown,email?:unknown}} body @returns {Promise<{id:string,name:string,companyRole:string}>}
  */
 async function personOf(db,by,body) {
@@ -267,11 +275,26 @@ async function personOf(db,by,body) {
  */
 const lastAdmin=async(db,by,board,person)=>{
  const admins=(await db.query(`select m.person_id from plan_board.members m join plan_board.people p on p.person_id=m.person_id and p.company_id=$2
-  where m.board_id=$1 and (p.role='owner' or (m.role='admin' and p.role<>'viewer'))`,[board,by.company])).map(row=>row.person_id);
+  where m.board_id=$1 and (p.role='owner' or (m.role='admin' and p.role not in ('viewer','guest')))`,[board,by.company])).map(row=>row.person_id);
  return admins.length===1&&admins[0]===person;
 };
 /** A new invite link's address: 32 random bytes, as a URL writes them. */
 const newToken=()=>randomBytes(32).toString('base64url');
+/**
+ * Holds a Guest's arrivals and their removal apart for the rest of the transaction: taken before any board's lock by
+ * both, so the two never wait on each other in turn. @param {Connection} db @param {string} person
+ */
+async function guestLock(db,person) { await db.query("select pg_advisory_xact_lock(hashtext('plan_board.guest'),hashtext($1))",[person]); }
+
+/** An email as typed for a Guest's invitation: whole, one @ and a dot after it, at most 120 characters, kept lower case. @param {unknown} value */
+function emailOf(value) {
+ const email=typeof value==='string'?value.trim().toLowerCase():'';
+ if(email.length>120||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Refused(400,'emailInvalid');
+ return email;
+}
+/** The way gtmworks's invite links are made (lib/company-link.mjs): 256 random bits written in hex, of which only the sha256 is kept. */
+const newLinkSecret=()=>randomBytes(32).toString('hex');
+const linkHash=(/** @type {string} */ secret)=>createHash('sha256').update(secret).digest('hex');
 
 /** What a change to a Plan card is about, for its activity entry. @param {{board:string,list:string,id:string}} card */
 const aboutCard=card=>({board:card.board,list:card.list,card:card.id});
@@ -448,13 +471,13 @@ export function boardStore(url) {
    finally { client.release(); }
   },
   /**
-   * The Company's boards the person reads, oldest first: every one for a Company Administrator; for anyone else those
-   * they are on and those of the Company or public.
+   * The Company's boards the person reads, oldest first: every one for a Company Administrator; for a Guest those they
+   * are on alone; for anyone else those they are on and those of the Company or public.
    * @param {Asker} by @returns {Promise<Board[]>}
    */
   boards:by=>inCompany(by.company,async db=>(await db.query(`select b.id,b.name,b.made_at,b.visibility from plan_board.boards b where b.company_id=$1
-   and ($2 or b.visibility<>'private' or exists(select 1 from plan_board.members m where m.board_id=b.id and m.person_id=$3::uuid)) order by b.made_at,b.id`,
-  [by.company,by.role==='owner',by.person||null])).map(boardOf)),
+   and ($2 or (b.visibility<>'private' and not $4) or exists(select 1 from plan_board.members m where m.board_id=b.id and m.person_id=$3::uuid)) order by b.made_at,b.id`,
+  [by.company,by.role==='owner',by.person||null,by.role===guest])).map(boardOf)),
   /**
    * One board of the Company and the person's access to it, or null when it is not the Company's. A private board the
    * person does not read comes back with `reads` false, no name, and whether they asked to join it, for the page that
@@ -466,6 +489,8 @@ export function boardStore(url) {
     return await inCompany(by.company,async db=>{
      const access=await accessOf(db,by,id);
      if(access.reads) return access;
+     // A Guest is told nothing of a board they are not on: the missing page, not a page that lets them ask (#1371).
+     if(by.role===guest) return null;
      // Nothing of a board they do not read but whether they already asked to join it.
      const [asked]=by.person?await db.query('select 1 from plan_board.join_requests where board_id=$1 and person_id=$2',[access.id,by.person]):[];
      return {...access,name:'',asked:Boolean(asked)};
@@ -478,6 +503,8 @@ export function boardStore(url) {
    * @param {Asker} by @param {string} name @param {unknown} [visibility] as the request named it @returns {Promise<Board>}
    */
   make:(by,name,visibility='company')=>inCompany(by.company,async db=>{
+   // A Guest makes no board of the Company (#1371); the page offers them none.
+   if(by.role===guest) throw new Refused(403,'readOnly');
    if(typeof visibility!=='string'||!visibilities.includes(/** @type {any} */(visibility))) throw new Refused(400,'visibilityInvalid');
    const [row]=await db.query('insert into plan_board.boards(company_id,name,made_by,visibility) values($1,$2,$3,$4) returning id,name,made_at,visibility',[by.company,name,by.person,visibility]);
    await db.query("insert into plan_board.members(company_id,board_id,person_id,role,added_by) values($1,$2,$3,'admin',$3)",[by.company,row.id,by.person]);
@@ -1011,10 +1038,14 @@ export function boardStore(url) {
    * @param {Asker} by @param {string} boardId @param {{person?:unknown,email?:unknown,role?:unknown}} body
    */
   addMember:(by,boardId,body)=>inCompany(by.company,async db=>{
-   const access=await boardFor(db,by,boardId,'admin');
+   await boardFor(db,by,boardId,'admin',false);
    const role=roleOf(body.role);
-   const person=await personOf(db,by,body);
-   if(cappedRole(person.companyRole,role)!==role) throw new Refused(400,'viewerObserverOnly');
+   let person=await personOf(db,by,body);
+   // A Guest is added holding their lock before the board's, the order their removal takes, and read again under it: a
+   // removal under way ends first and they are no one to add, or it waits and finds this board among theirs.
+   if(person.companyRole===guest) { await guestLock(db,person.id); person=await personOf(db,by,body); }
+   const access=await boardFor(db,by,boardId,'admin');
+   if(cappedRole(person.companyRole,role)!==role) throw roleRefused(person.companyRole);
    const [made]=await db.query(`insert into plan_board.members(company_id,board_id,person_id,role,added_by) values($1,$2,$3,$4,$5)
     on conflict (board_id,person_id) do nothing returning person_id`,[by.company,access.id,person.id,role,by.person]);
    if(!made) throw new Refused(409,'alreadyMember');
@@ -1033,7 +1064,7 @@ export function boardStore(url) {
    const [member]=await db.query(`select m.person_id as id,m.role,p.role as "companyRole" from plan_board.members m
     left join plan_board.people p on p.person_id=m.person_id and p.company_id=$3 where m.board_id=$1 and m.person_id=$2`,[access.id,idOf(personId),by.company]);
    if(!member) throw notFound();
-   if(cappedRole(member.companyRole,role)!==role) throw new Refused(400,'viewerObserverOnly');
+   if(cappedRole(member.companyRole,role)!==role) throw roleRefused(member.companyRole);
    if(member.role===role) return {id:member.id,role};
    if(member.role==='admin'&&await lastAdmin(db,by,access.id,member.id)) throw new Refused(409,'lastAdmin');
    await db.query('update plan_board.members set role=$3 where board_id=$1 and person_id=$2',[access.id,member.id,role]);
@@ -1100,7 +1131,7 @@ export function boardStore(url) {
   invitation:(by,token)=>inCompany(by.company,async db=>{
    const [link]=await db.query(`select l.board_id as board,b.name,l.role,m.role as member from plan_board.invite_links l join plan_board.boards b on b.id=l.board_id
     left join plan_board.members m on m.board_id=l.board_id and m.person_id=$3::uuid where l.token=$1 and l.company_id=$2`,[String(token),by.company,by.person||null]);
-   if(!link||!by.person) throw notFound();
+   if(!link||!by.person||by.role===guest) throw notFound();
    return {board:link.board,name:link.name,role:actingRole(by.role,link.role),member:Boolean(link.member)};
   }),
   /**
@@ -1110,7 +1141,8 @@ export function boardStore(url) {
   join:(by,token)=>inCompany(by.company,async db=>{
    const linked='select board_id as board,role from plan_board.invite_links where token=$1 and company_id=$2';
    const [found]=await db.query(linked,[String(token),by.company]);
-   if(!found||!by.person) throw notFound();
+   // A board's invite link is the Company's Members' alone (#1370); a Guest is invited by an Admin (#1371).
+   if(!found||!by.person||by.role===guest) throw notFound();
    await db.query('select id from plan_board.boards where id=$1 for update',[found.board]);
    db.took(found.board);
    // Read again under the board's lock: a link deleted or given another role while this waited is the one there is now.
@@ -1131,7 +1163,7 @@ export function boardStore(url) {
    * be asked by its address, with nothing of it shown. @param {Asker} by @param {string} boardId
    */
   ask:(by,boardId)=>inCompany(by.company,async db=>{
-   if(!by.person) throw notFound();
+   if(!by.person||by.role===guest) throw notFound();
    const access=await accessOf(db,by,boardId,{lock:true});
    if(access.member) throw new Refused(409,'alreadyMember');
    const [asked]=await db.query(`insert into plan_board.join_requests(company_id,board_id,person_id) values($1,$2,$3)
@@ -1156,12 +1188,124 @@ export function boardStore(url) {
    // One who has since left the Company can no longer be put on its board.
    if(!asked.companyRole) throw new Refused(404,'noSuchPerson');
    const role=roleOf(approved.role);
-   if(cappedRole(asked.companyRole,role)!==role) throw new Refused(400,'viewerObserverOnly');
+   if(cappedRole(asked.companyRole,role)!==role) throw roleRefused(asked.companyRole);
    await db.query('delete from plan_board.join_requests where board_id=$1 and person_id=$2',[access.id,asked.id]);
    await db.query(`insert into plan_board.members(company_id,board_id,person_id,role,added_by) values($1,$2,$3,$4,$5)
     on conflict (board_id,person_id) do nothing`,[by.company,access.id,asked.id,role,by.person]);
    await recordActivity(db,by,{board:access.id,kind:'member.added',after:{person:asked.id,role}});
    return {id:asked.id,name:asked.name,role,companyRole:asked.companyRole};
+  }),
+
+  // ---------- Guests from outside the Company (#1371) ----------
+
+  /**
+   * A person who is nobody in the Company invited to the board by an Admin, by their email, as a Member or an Observer
+   * (never an Admin): gtmworks makes a Guest link for it (public.plan_board_guest_link), and the board and role it gives
+   * are kept here until it is claimed. The link's address is answered once, to be copied, and kept nowhere.
+   * @param {Asker} by @param {string} boardId @param {{email?:unknown,role?:unknown}} body
+   */
+  inviteGuest:(by,boardId,body)=>inCompany(by.company,async db=>{
+   const access=await boardFor(db,by,boardId,'admin');
+   if(body.role==='admin') throw new Refused(400,'guestNotAdmin');
+   const role=roleOf(body.role,['member','observer']);
+   const email=emailOf(body.email);
+   const [known]=await db.query('select 1 from plan_board.people where email=$1 and company_id=$2',[email,by.company]);
+   if(known) throw new Refused(409,'personInCompany');
+   const secret=newLinkSecret();
+   let link;
+   try { [{link}]=await db.query('select public.plan_board_guest_link($1,$2,$3,$4) as link',[by.company,by.person,email,linkHash(secret)]); }
+   catch(error) { if(/** @type {{code?:string}} */(error).code==='42501') throw new Refused(403,'adminOnly'); throw error; }
+   await db.query('insert into plan_board.guest_invitations(link_id,company_id,board_id,role,email,made_by) values($1,$2,$3,$4,$5,$6)',[link,by.company,access.id,role,email,by.person]);
+   await recordActivity(db,by,{board:access.id,kind:'guest.invited',after:{email,role}});
+   return {email,role,link:`/join#code=${secret}`};
+  }),
+
+  /**
+   * A Guest arrives: every board a Guest link they claimed was made for that they are not on yet, they are put on with
+   * the role it gives, each in that board's activity as their joining. Asked on each of their requests, before it is
+   * answered, so they land on their boards. @param {Asker} by
+   */
+  arrived:by=>inCompany(by.company,async db=>{
+   if(by.role!==guest||!by.person) return [];
+   await guestLock(db,by.person);
+   // A board they were on before their Guest standing began (as a Member of the Company since removed) is not theirs as a
+   // Guest: they are taken off it, and are on the boards they were invited to or added to as a Guest alone.
+   // The start is compared in the database alone: read into JavaScript it would lose its microseconds.
+   const since=`(select g.guest_since from plan_board.people g where g.person_id=$1 and g.company_id=$2 and g.role='guest')`;
+   const [standing]=await db.query(`select ${since} is not null as guest`,[by.person,by.company]);
+   if(!standing.guest) return [];
+   const stale=await db.query(`select board_id as board from plan_board.members where person_id=$1 and company_id=$2 and added_at<${since} order by board_id`,[by.person,by.company]);
+   for(const {board} of stale) {
+    await db.query('select id from plan_board.boards where id=$1 for update',[board]);
+    db.took(board);
+    const [gone]=await db.query(`delete from plan_board.members where board_id=$3 and person_id=$1 and company_id=$2 and added_at<${since} returning role`,[by.person,by.company,board]);
+    if(gone) await recordActivity(db,by,{board,kind:'member.removed',before:{person:by.person,role:gone.role,guest:true}});
+   }
+   // So is an invitation claimed in an earlier standing of theirs and never settled (they became a Member before they
+   // arrived): it goes, and only those claimed in this standing put them on a board.
+   await db.query(`delete from plan_board.guest_invitations i using plan_board.guest_links l
+    where l.id=i.link_id and l.used_by=$1 and i.company_id=$2 and l.used_at<${since}`,[by.person,by.company]);
+   const waiting=await db.query(`select i.link_id as link,i.board_id as board,i.role from plan_board.guest_invitations i join plan_board.guest_links l on l.id=i.link_id
+    where l.used_by=$1 and i.company_id=$2 order by i.board_id,i.made_at`,[by.person,by.company]);
+   const joined=[];
+   for(const one of waiting) {
+    await db.query('select id from plan_board.boards where id=$1 for update',[one.board]);
+    db.took(one.board);
+    // Read again under the board's lock: one taken by a request beside this one is gone.
+    const [still]=await db.query('delete from plan_board.guest_invitations where link_id=$1 returning role',[one.link]);
+    if(!still) continue;
+    const [made]=await db.query(`insert into plan_board.members(company_id,board_id,person_id,role,added_by) values($1,$2,$3,$4,$3)
+     on conflict (board_id,person_id) do nothing returning role`,[by.company,one.board,by.person,still.role]);
+    if(!made) continue;
+    await recordActivity(db,by,{board:one.board,kind:'member.joined',after:{person:by.person,role:still.role,guest:true}});
+    joined.push(one.board);
+   }
+   return joined;
+  }),
+
+  /**
+   * The Company's Guests, for a Company Administrator: each with the boards they are on and their role there.
+   * @param {Asker} by
+   */
+  guests:by=>inCompany(by.company,async db=>{
+   if(by.role!=='owner') throw new Refused(403,'adminOnly');
+   const guests=await db.query(`select p.person_id as id,p.name from plan_board.people p where p.company_id=$1 and p.role='guest' order by p.name,p.person_id`,[by.company]);
+   const boards=await db.query(`select m.person_id as person,b.id,b.name,m.role from plan_board.members m join plan_board.boards b on b.id=m.board_id
+    where m.company_id=$1 and m.person_id=any($2::uuid[]) order by b.made_at,b.id`,[by.company,guests.map(one=>one.id)]);
+   return guests.map(one=>({...one,boards:boards.filter(board=>board.person===one.id).map(({id,name,role})=>({id,name,role}))}));
+  }),
+
+  /**
+   * A Guest removed by a Company Administrator: taken off every board of the Company, each in that board's activity, and
+   * their Guest standing ended in gtmworks in the same transaction (public.plan_board_end_guest), so the gate lets them in
+   * nowhere and closes their sockets. @param {Asker} by @param {string} personId
+   */
+  removeGuest:(by,personId)=>inCompany(by.company,async db=>{
+   if(by.role!=='owner') throw new Refused(403,'adminOnly');
+   const [found]=await db.query(`select person_id as id,email from plan_board.people where person_id=$1 and company_id=$2 and role='guest'`,[idOf(personId),by.company]);
+   if(!found) throw notFound();
+   // Arrivals for them wait until this ends, so none adds a board after the boards are read here.
+   await guestLock(db,found.id);
+   const on=await db.query('select board_id as board from plan_board.members where person_id=$1 and company_id=$2 order by board_id',[found.id,by.company]);
+   for(const {board} of on) {
+    await db.query('select id from plan_board.boards where id=$1 for update',[board]);
+    db.took(board);
+    const [gone]=await db.query('delete from plan_board.members where board_id=$1 and person_id=$2 returning role',[board,found.id]);
+    if(gone) await recordActivity(db,by,{board,kind:'member.removed',before:{person:found.id,role:gone.role,guest:true}});
+   }
+   // Invitations still waiting for them, by a link they claimed or one sent to their email, go too: gtmworks cancels those
+   // links with the standing, and a later Guest link puts them on its own board alone.
+   await db.query(`delete from plan_board.guest_invitations where company_id=$1
+    and (email=$2 or link_id in (select id from plan_board.guest_links where used_by=$3))`,[by.company,found.email,found.id]);
+   // Made a Member while this ran, they are no Guest to remove: the refusal rolls back every board taken from them here.
+   try { await db.query('select public.plan_board_end_guest($1,$2,$3)',[by.company,found.id,by.person]); }
+   catch(error) {
+    const code=/** @type {{code?:string}} */(error).code;
+    if(code==='42501') throw new Refused(403,'adminOnly');
+    if(code==='P0002') throw notFound();
+    throw error;
+   }
+   return {id:found.id};
   }),
 
   /**

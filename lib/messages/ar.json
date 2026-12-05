@@ -2143,5 +2143,9 @@
   "conversationsTokensTwo": "رمزين",
   "conversationsTokensFew": "{0} رموز",
   "conversationsTokensMany": "{0} رمز",
-  "conversationArchivedMark": "متأرشفة"
+  "conversationArchivedMark": "متأرشفة",
+  "joinCompanyAsGuest": "هتنضم لـ {0} كضيف: هتشوف بوردات الخطة اللي اتدعيت ليها بس، ومش هتشوف أي حاجة تانية في {0}.",
+  "logActGuestLinkMade": "عزم كضيف",
+  "logActGuestLinkUsed": "انضم كضيف باللينك بتاع",
+  "logActGuestRemoved": "شال الضيف"
 }

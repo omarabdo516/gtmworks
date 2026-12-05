@@ -248,3 +248,17 @@ select:focus-visible { outline: 2px solid var(--pb-focus); outline-offset: 2px; 
 .closed { max-width: 560px; }
 .closed form, .closed .button { margin-block-start: var(--pb-space-md); }
 a.button { display: inline-block; text-decoration: none; padding: 4px var(--pb-space-md); border-radius: var(--pb-radius-md); background: var(--pb-primary); color: var(--pb-on-primary); font-weight: var(--pb-fw-semibold); }
+/* The Company's Guests (#1371): a row per Guest, their boards with their role there, and Remove; a Guest offer and its
+   link in the Share dialog. */
+.guests-link { font-size: var(--pb-fs-sm); }
+.guests-page { max-width: 720px; }
+.guests { list-style: none; margin: var(--pb-space-md) 0 0; padding: 0; display: grid; gap: var(--pb-space-sm); }
+.guests > li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--pb-space-sm) var(--pb-space-md); padding: var(--pb-space-md); border: 1px solid var(--pb-hairline); border-radius: var(--pb-radius-lg); background: var(--pb-surface); }
+.guests .who { flex: 0 0 auto; min-width: 140px; font-weight: var(--pb-fw-medium); overflow-wrap: anywhere; }
+.guest-boards { flex: 1 1 200px; list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.guest-boards .note { margin: 0; font-size: var(--pb-fs-sm); }
+.guests form { margin-inline-start: auto; }
+.said { color: var(--pb-text-2); }
+.guest-offer, .guest-link { margin-block-start: var(--pb-space-sm); padding: var(--pb-space-sm); border-radius: var(--pb-radius-md); background: var(--pb-pane); }
+.guest-offer p, .guest-link p { margin: 0 0 var(--pb-space-sm); font-size: var(--pb-fs-sm); }
+.home > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--pb-space-sm); }

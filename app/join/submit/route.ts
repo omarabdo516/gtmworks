@@ -17,6 +17,8 @@ import { cappedForm } from '@/lib/request-body.mjs';
 // request, in claim_invite_link's one transaction, never by opening the page: the page's check (check=1) only asks
 // whether it is open, so a link preview fetching the page uses nothing. Only the link's hash is held here, so no log or
 // address receives its secret.
+// A Guest link (#1371) is claimed the same way and makes a Guest of the Company, whom it sends to the Plan board, the one
+// part of gtmworks a Guest reaches.
 const refused=(language:'en'|'ar')=>new NextResponse(i18n(language).t('inviteLinkNeedsNew'),{status:410,headers:{'content-type':'text/plain; charset=utf-8'}});
 const redacted=(error:{name:string,code?:string,status?:number,message:string})=>({name:error.name,code:error.code,status:error.status,message:error.message.replace(/\S+@\S+/g,'[redacted]')});
 
@@ -53,6 +55,7 @@ export async function POST(request:NextRequest) {
   }
   return NextResponse.json({company:link.company,role:link.role,member});
  }
+ const landing=(slug:string)=>link.role==='guest'?`/c/${slug}/plan`:`/c/${slug}/home`;
  // Back to the form with the secret in the fragment, as the link carries it, so the next request does not.
  const again=(problem:string)=>appUrl(`/join?invalid=${problem}&language=${language}#code=${secret}`);
  // A Person with an account signed in on the page, so the browser sent the form with their session and no password.
@@ -72,7 +75,7 @@ export async function POST(request:NextRequest) {
    if(failure?.code==='55000') return refused(language);
    return NextResponse.redirect(appUrl(`/join?invalid=1&mode=signin&language=${language}#code=${secret}`),303);
   }
-  return NextResponse.redirect(appUrl(`/c/${slug}/home`),303);
+  return NextResponse.redirect(appUrl(landing(slug)),303);
  }
  const input=inviteLinkInput(form);
  if(!input) {
@@ -118,7 +121,7 @@ export async function POST(request:NextRequest) {
  }
  // The new Member is signed in with the password just chosen. Should that fail, they are a Member and the sign-in page
  // opens on the Company's home.
- const next=`/c/${slug}/home`, db=await supabase();
+ const next=landing(slug), db=await supabase();
  const {error:signIn}=await db.auth.signInWithPassword({email:input.email,password:input.password});
  if(signIn) {
   logActionFailure('invite_link_signIn',redacted(signIn));

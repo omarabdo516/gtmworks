@@ -4,6 +4,7 @@ create extension if not exists pgtap with schema extensions;
 -- nor change RS Learning's rows in any table that carries company_id. The matrix names every such table; a new one turns
 -- the first test red until it is added here.
 -- The old board's part of this test left with its tables (#1296).
+-- A Guest's standing (#1371) is read and written by no role: its row is the Guest's own Company and person.
 -- The seed has the Plan board on for RS Learning (#1367); its row's key is the Company and the Add-on, so it is taken out
 -- for the test to write its own.
 delete from public.company_addons where company_id='10000000-0000-0000-0000-000000000001';
@@ -12,7 +13,7 @@ insert into isolation_matrix(name) values
  ('agent_access_requests'),('agent_change_proposals'),('agent_looks'),('agent_reader_marks'),('agent_permission_allowed'),('agent_permission_revoked'),('agent_permission_revokes'),('agent_handovers'),('agent_key_waits'),('agent_morning_leases'),('agent_profile_leftovers'),('agent_profiles'),
  ('agent_requests'),('agent_rules'),
  ('channel_agents'),('channel_archives'),('channel_attachments'),('channel_invitees'),('channel_messages'),('channel_notes'),('channel_people'),('channel_permissions'),('channel_reads'),('channel_runs'),('channels'),
- ('addon_erasures'),('company_addons'),('company_app_sign_ins'),('company_link_agents'),('company_links'),('company_audit'),('company_key_holds'),('company_key_unfinished'),('company_log'),
+ ('addon_erasures'),('company_addons'),('company_app_sign_ins'),('company_guests'),('company_link_agents'),('company_links'),('company_audit'),('company_key_holds'),('company_key_unfinished'),('company_log'),
  ('company_fallback_models'),('company_profile_keepers'),('company_profiles'),('company_provider_models'),('company_shared_spaces'),
  ('good_morning_results'),('good_mornings'),('good_morning_switches'),
  ('conversation_archives'),('conversation_attachments'),('conversation_messages'),('conversation_notes'),('conversation_queued_turns'),

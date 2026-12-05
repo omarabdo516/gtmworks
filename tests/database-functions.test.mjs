@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { OFFENDERS, PAGE, PAGES, REGISTER, SCHEMA, SPEC_TICKETS, codedCalls, databaseFaults, databasePages, databaseState, productCalls, readDatabase } from '../scripts/database-functions.mjs';
+import { OFFENDERS, PAGE, PAGES, REGISTER, SCHEMA, SPEC_TICKETS, codedCalls, databaseFaults, databasePages, databaseState, productCalls, readDatabase, sqlCalls } from '../scripts/database-functions.mjs';
 
 // #1090 (spec #1089): a check says which database function, trigger and policy stays and which leaves. A function stays
 // when product code calls it, or a trigger or policy of a table that stays runs it, and so does every function those call;
@@ -68,6 +68,18 @@ test('product calls are read through a conditional, a default and a named wrappe
   await gate(db, { company, check: 'fifth_fn' });
  `}]);
  assert.deepEqual([...calls.keys()].sort(), ['fifth_fn', 'first_fn', 'fourth_fn', 'second_fn', 'third_fn']);
+});
+
+test("an Add-on's calls are read by name from its SQL, and the Plan board's Guest functions stay (#1371)", () => {
+ const calls = sqlCalls([{ file: 'addons/example/db.mjs', text: `
+  // public.named_in_a_comment) is no call
+  await db.query('select public.first_fn($1,$2) as link', [a, b]);
+  await db.query(\`select x from public.some_view where public.second_fn(x)\`);
+ `}]);
+ assert.deepEqual([...calls.keys()].sort(), ['first_fn', 'second_fn']);
+ assert.deepEqual(calls.get('first_fn'), ['addons/example/db.mjs:3']);
+ const product = productCalls();
+ for (const name of ['plan_board_guest_link', 'plan_board_end_guest']) assert.ok(product.get(name)?.some(where => where.startsWith('addons/plan-board/')), name);
 });
 
 test('the check is red on product code calling a function that leaves (#1090)', () => {

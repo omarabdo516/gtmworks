@@ -19,8 +19,14 @@ export const gateHeaders=Object.freeze({
  // The path the Add-on is served under, so its links and its socket stay behind the gate.
  prefix:'x-forwarded-prefix',
 });
-/** A Member's Role in the Company, from the weakest (lib/member-roles.mjs). */
-const roles=Object.freeze(['viewer','contributor','manager','owner']);
+/**
+ * A Member's Role in the Company, from the weakest (lib/member-roles.mjs), and a Guest's standing there (#1371): a
+ * person outside the Company invited to its boards, with no Role in it. A Guest is on the boards they were invited to
+ * and reaches nothing else of the Company: no other board, no board made by them, no Agent.
+ */
+const roles=Object.freeze(['guest','viewer','contributor','manager','owner']);
+/** A Guest's standing, as the gate passes it in place of a Role. */
+export const guest='guest';
 /**
  * A visitor's standing: someone who is no Member of the Company (signed out, or of another Company) opening a public
  * board by its address (#1370). The gate passes them with no person, and only for the paths `visitorPath` names; the
@@ -28,10 +34,11 @@ const roles=Object.freeze(['viewer','contributor','manager','owner']);
  */
 export const visitor='visitor';
 /**
- * The activity a board's Admins alone are told of (#1370): its invite links and the requests to join it. Its other readers
- * read the rest of its activity, on its socket and in its activity read alike.
+ * The activity a board's Admins alone are told of (#1370): its invite links, the requests to join it, and the Guests
+ * invited to it by email (#1371). Its other readers read the rest of its activity, on its socket and in its activity read
+ * alike.
  */
-export const adminsAlone=Object.freeze(['link.made','link.deleted','join.asked','join.declined']);
+export const adminsAlone=Object.freeze(['link.made','link.deleted','join.asked','join.declined','guest.invited']);
 const themes=new Set(['light','dark','device']);
 /** An id as Postgres writes a uuid. */
 export const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

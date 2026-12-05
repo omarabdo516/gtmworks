@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adminsAlone, cameThroughGate, uuid, visitor, visitorPath } from './contract.mjs';
+import { adminsAlone, cameThroughGate, guest, uuid, visitor, visitorPath } from './contract.mjs';
 import { frameReader } from './frames.mjs';
 import { Refused } from './refused.mjs';
 import { colours } from './labels.mjs';
@@ -43,8 +43,9 @@ const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/
 
 const roleWords=/** @type {const} */({admin:'roleAdmin',member:'roleMember',observer:'roleObserver'});
 // A Company Viewer reads the boards and makes none (spec #1365: a Viewer is at most an Observer); a visitor only reads a
-// public board.
+// public board. A Guest (#1371) changes the boards they are on as their role there lets them, and makes none.
 const writes=(/** @type {string} */ role)=>role!=='viewer'&&role!==visitor;
+const makesBoards=(/** @type {string} */ role)=>writes(role)&&role!==guest;
 
 /**
  * A page of the Add-on, in the person's language and direction and their light or dark.
@@ -76,14 +77,16 @@ function page(at,title,body,canChange=writes(at.role)) {
  */
 function homePage(at,boards,refused=false) {
  const t=wordsOf(at.language);
+ // A Company Administrator sees and removes the Company's Guests (#1371).
+ const guests=at.role==='owner'?`<a class="guests-link" href="guests">${escape(t('guests'))}</a>`:'';
  const list=boards.length?`<ul class="boards">${boards.map(board=>`<li><a href="b/${escape(board.id)}" aria-label="${escape(t('openBoard',board.name))}"><bdi>${escape(board.name)}</bdi></a></li>`).join('')}</ul>`
-  :`<p class="empty">${escape(t('noBoards'))}</p>`;
- const make=writes(at.role)?`<form class="make" method="post" action="boards"><label for="board-name">${escape(t('boardName'))}</label>`
+  :`<p class="empty">${escape(t(at.role===guest?'noGuestBoards':'noBoards'))}</p>`;
+ const make=makesBoards(at.role)?`<form class="make" method="post" action="boards"><label for="board-name">${escape(t('boardName'))}</label>`
   +`<input id="board-name" name="name" type="text" dir="auto" maxlength="200" required autocomplete="off">`
   +`<label for="board-visibility">${escape(t('visibility'))}</label><select id="board-visibility" name="visibility">`
   +['company','private','public'].map(one=>`<option value="${one}">${escape(t(visibilityWords[/** @type {'company'} */(one)]))}</option>`).join('')+'</select>'
   +`<button type="submit">${escape(t('makeBoard'))}</button>${refused?`<p class="error" role="alert">${escape(t('boardNameNeeded'))}</p>`:''}</form>`:'';
- return page(at,t('planBoards'),`<main class="home"><header><h1>${escape(t('planBoards'))}</h1></header>${make}${list}</main>`);
+ return page(at,t('planBoards'),`<main class="home"><header><h1>${escape(t('planBoards'))}</h1>${guests}</header>${make}${list}</main>`);
 }
 const visibilityWords=/** @type {const} */({private:'visibilityPrivate',company:'visibilityCompany',public:'visibilityPublic'});
 /**
@@ -122,6 +125,23 @@ function invitationPage(at,token,invitation) {
   :`<form method="post" action="join/${escape(token)}"><button type="submit">${escape(t('joinBoard'))}</button></form>`;
  return page(at,invitation.name,`<main class="home closed"><a class="back" href="./">${escape(t('allBoards'))}</a><h1><bdi>${escape(invitation.name)}</bdi></h1>`
   +`<p>${escape(invitation.member?t('alreadyOnBoard'):t('invitedAs',t(roleWords[invitation.role])))}</p>${act}</main>`);
+}
+
+/**
+ * The Company's Guests, for a Company Administrator (#1371): each one's name and the boards they are on with their role,
+ * and Remove, which takes them off every board and ends their standing in the Company.
+ * @param {NonNullable<ReturnType<typeof cameThroughGate>>} at @param {Array<{id:string,name:string,boards:Array<{id:string,name:string,role:keyof typeof roleWords}>}>} guests
+ * @param {string} [said] what the last removal did
+ */
+function guestsPage(at,guests,said='') {
+ const t=wordsOf(at.language);
+ const rows=guests.length?`<ul class="guests" id="guests">${guests.map(one=>`<li data-guest="${escape(one.id)}"><bdi class="who">${escape(one.name)}</bdi>`
+  +`<ul class="guest-boards" aria-label="${escape(t('guestBoardsOf',one.name))}">${one.boards.map(board=>`<li><a href="b/${escape(board.id)}"><bdi>${escape(board.name)}</bdi></a>`
+  +` <span class="note">${escape(t(roleWords[board.role]))}</span></li>`).join('')||`<li class="note">${escape(t('guestOnNoBoard'))}</li>`}</ul>`
+  +`<form method="post" action="guests/${escape(one.id)}/remove"><button type="submit" aria-label="${escape(t('removeGuestNamed',one.name))}">${escape(t('removeGuest'))}</button></form></li>`).join('')}</ul>`
+  :`<p class="empty">${escape(t('noGuests'))}</p>`;
+ return page(at,t('guests'),`<main class="home guests-page"><a class="back" href="./">${escape(t('allBoards'))}</a><h1>${escape(t('guestsTitle'))}</h1>`
+  +`<p>${escape(t('guestsSaid'))}</p>${said?`<p class="said" role="status">${escape(said)}</p>`:''}${rows}</main>`);
 }
 
 /** @param {import('node:http').ServerResponse} response */
@@ -172,6 +192,7 @@ const pageNamed=page=>typeof page==='string'&&/^[0-9a-f]{32}$/.test(page)?page:u
 /** @type {Array<[string,RegExp,(store:BoardStore,by:Asker,ids:string[],request:import('node:http').IncomingMessage)=>Promise<[number,unknown]>,boolean?]>} */
 const routes=[
  ['POST',/^\/api\/boards$/,async(store,by,_,request)=>{
+  if(by.role===guest) { request.resume(); throw new Refused(403,'readOnly'); }
   const body=await bodyOf(request);
   const name=boardName(body.name);
   if(!name) throw new Refused(400,'nameMissing');
@@ -182,6 +203,11 @@ const routes=[
  ['GET',new RegExp(`^/api/boards/${id}/people$`,'i'),async(store,by,[board],request)=>
   [200,await store.invitable(by,board,new URL(request.url??'/','http://plan-board').searchParams.get('q')?.slice(0,320)??'')]],
  ['POST',new RegExp(`^/api/boards/${id}/members$`,'i'),async(store,by,[board],request)=>[201,await store.addMember(by,board,await bodyOf(request))]],
+ // A Guest from outside the Company, invited by their email (#1371).
+ ['POST',new RegExp(`^/api/boards/${id}/guests$`,'i'),async(store,by,[board],request)=>[201,await store.inviteGuest(by,board,await bodyOf(request))]],
+ // The Company's Guests, for a Company Administrator, and one removed.
+ ['GET',/^\/api\/guests$/,async(store,by)=>[200,await store.guests(by)]],
+ ['DELETE',new RegExp(`^/api/guests/${id}$`,'i'),async(store,by,[person])=>[200,await store.removeGuest(by,person)]],
  ['PATCH',new RegExp(`^/api/boards/${id}/members/${id}$`,'i'),async(store,by,[board,person],request)=>[200,await store.changeMember(by,board,person,await bodyOf(request))]],
  ['DELETE',new RegExp(`^/api/boards/${id}/members/${id}$`,'i'),async(store,by,[board,person])=>[200,await store.removeMember(by,board,person)],true],
  ['PUT',new RegExp(`^/api/boards/${id}/link$`,'i'),async(store,by,[board],request)=>[200,await store.setLink(by,board,await bodyOf(request))]],
@@ -249,6 +275,8 @@ export function planBoardServer({key,store}) {
   if(at.role===visitor&&(!reading||!visitorPath.test(path))) return missing(response);
   /** @type {Asker} */
   const by={person:at.person,company:at.company,role:at.role};
+  // A Guest lands on the boards the Guest links they claimed were made for (#1371) before anything is answered them.
+  if(at.role===guest&&store.arrived) await store.arrived(by);
   const send=(/** @type {string} */ html,status=200)=>response.writeHead(status,pageHeaders).end(request.method==='HEAD'?undefined:html);
   const seeOther=(/** @type {string} */ to)=>response.writeHead(303,{Location:`${at.prefix}/${to}`,'Cache-Control':'no-store'}).end();
   if(reading&&path==='/') return send(homePage(at,await store.boards(by)));
@@ -281,9 +309,23 @@ export function planBoardServer({key,store}) {
     if(request.method==='POST') return seeOther(`b/${(await store.join(by,invited[1])).board}`);
    } catch(error) { if(error instanceof Refused&&error.status===404) return missing(response); throw error; }
   }
-  // A new board: made by its name, then opened at its own address. A Viewer makes none.
+  // The Company's Guests, for a Company Administrator alone (#1371); anyone else gets the missing page.
+  if(path==='/guests'&&reading&&store.guests) {
+   if(at.role!=='owner') return missing(response);
+   const removed=new URL(request.url??'/','http://plan-board').searchParams.get('removed');
+   return send(guestsPage(at,await store.guests(by),removed?wordsOf(at.language)('guestRemoved',removed.slice(0,120)):''));
+  }
+  const removing=request.method==='POST'&&/^\/guests\/([^/]+)\/remove$/.exec(path);
+  if(removing&&store.removeGuest&&store.guests) {
+   if(at.role!=='owner') return missing(response);
+   const named=(await store.guests(by)).find(one=>one.id===removing[1].toLowerCase())?.name??'';
+   try { await store.removeGuest(by,removing[1]); }
+   catch(error) { if(error instanceof Refused&&error.status===404) return missing(response); throw error; }
+   return seeOther(`guests?removed=${encodeURIComponent(named)}`);
+  }
+  // A new board: made by its name, then opened at its own address. A Viewer makes none, nor does a Guest.
   if(request.method==='POST'&&path==='/boards') {
-   if(!writes(at.role)) return missing(response);
+   if(!makesBoards(at.role)) return missing(response);
    const form=await formOf(request);
    const name=boardName(form?.get('name'));
    if(!name) return response.writeHead(400,pageHeaders).end(homePage(at,await store.boards(by),true));
@@ -358,6 +400,8 @@ export function planBoardServer({key,store}) {
   void (async()=>{
    // A board's socket opens for a board of the person's Company that they read (#1370) alone.
    const by={person:at.person,company:at.company,role:at.role};
+   // A Guest is settled on their boards before a socket opens, as before a page is answered.
+   if(at.role===guest&&store.arrived) await store.arrived(by);
    const board=boardAsked===null?null:uuid.test(boardAsked)?await store.board(by,boardAsked):null;
    if(boardAsked!==null&&!board?.reads) return refuse(socket,404);
    if(socket.destroyed) return;

@@ -6,9 +6,9 @@ The move onto Hermes is done when no table is `off` and no loop copies from the 
 
 ## Counts
 
-| Tables | 86 |
+| Tables | 87 |
 |---|---|
-| people | 24 |
+| people | 25 |
 | install | 9 |
 | exception | 8 |
 | off | 45 |
@@ -42,7 +42,7 @@ gtmworks's own code touches no switched-off table when an Agent is removed (#109
 | `routine_results` | `routine_results_agent_id_fkey` | cascade |
 | `routine_runs_open` | `routine_runs_open_agent_id_fkey` | cascade |
 
-## Tables: people (24)
+## Tables: people (25)
 
 | Table | Why it exists | Switched-off columns |
 |---|---|---|
@@ -54,6 +54,7 @@ gtmworks's own code touches no switched-off table when an Agent is removed (#109
 | `company_addons` | Whether an Add-on is on for a Company, and which Administrator turned it on or off (#1367, ADR 0045). |  |
 | `company_audit` | Each rename of a Company, with who renamed it, copied into the Activity log. |  |
 | `company_link_agents` | The Agents an invited person will see beside the main Agent, moved onto the Member when the link is used. |  |
+| `company_guests` | A Guest of a Company: a person with no Role there whom a board Admin invited to its Plan boards, since when, by which link, and when an Administrator removed them (#1371). |  |
 | `company_links` | An invite or password link to a Company: who made it, its Role, when it ends and whether it was used; only its hash is kept. |  |
 | `company_log` | The Activity log: every change in a Company, by a Member, an Agent or gtmworks, with who and when (#11). |  |
 | `company_owner_links` | The first-Administrator link of a Company made with no named Owner (ADR 0019): an invitation, held by its hash. |  |
@@ -148,7 +149,7 @@ gtmworks's own code touches no switched-off table when an Agent is removed (#109
 | `stopped_runs` | A Run that Stop found still open, so its handing on does nothing when it closes; nothing reads it since the Handover went (#1031), switched off by #1059 (spec #1054). |  | `tests/removed-off.test.mjs` |
 | `work_projects` | The Projects page's projects, a name, a goal and a status, removed by #1034 (spec #1032): a project is the name on a Card, which the Engine keeps. |  | `tests/removed-off.test.mjs` |
 
-## Tables of the plan-board Add-on (15)
+## Tables of the plan-board Add-on (16)
 
 Made by the Add-on's own migrations in its own schema when its container starts (ADR 0045 item 2), so they are not in `supabase/schema.sql`.
 
@@ -169,6 +170,7 @@ Made by the Add-on's own migrations in its own schema when its container starts 
 | `members` | Who is on each Plan board and their role on it, Admin, Member or Observer (#1370): who may see and change a board, about people (ADR 0045). |
 | `invite_links` | A Plan board's invite link and the role it gives whoever joins by it (#1370): who may come onto a board. |
 | `join_requests` | Members of the Company who asked to be on a Plan board, until one of its Admins answers (#1370). |
+| `guest_invitations` | The board and role a Guest link of gtmworks's was made for, kept until the Guest who claims it lands on that board (#1371). |
 
 ## Worker loops (9)
 

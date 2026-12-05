@@ -1,0 +1,6 @@
+{
+ "issue": 1371,
+ "date": "2026-12-05",
+ "en": { "title": "Invite people from outside the Company to a Plan board", "body": "Type the email of a freelancer or a client in a board's Share dialog to invite them as a Guest: they join by a link and see the boards they are on and nothing else of gtmworks. Administrators see and remove Guests from the Plan board's Guests page." },
+ "ar": { "title": "اعزم ناس من برّه الشركة على بورد الخطة", "body": "اكتب إيميل فريلانسر أو عميل في نافذة مشاركة البورد عشان تعزمه كضيف: بيدخل بلينك وبيشوف البوردات اللي هو عليها بس ومش بيشوف أي حاجة تانية في gtmworks. الأدمنز بيشوفوا الضيوف ويشيلوهم من صفحة الضيوف في بورد الخطة." }
+}

@@ -2143,5 +2143,9 @@
   "conversationsTokensTwo": "Two tokens",
   "conversationsTokensFew": "{0} tokens",
   "conversationsTokensMany": "{0} tokens",
-  "conversationArchivedMark": "Archived"
+  "conversationArchivedMark": "Archived",
+  "joinCompanyAsGuest": "You’re joining {0} as a Guest: you’ll see the Plan boards you’re invited to, and nothing else of {0}.",
+  "logActGuestLinkMade": "invited as a Guest",
+  "logActGuestLinkUsed": "joined as a Guest with the link for",
+  "logActGuestRemoved": "removed the Guest"
 }

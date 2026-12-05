@@ -197,6 +197,14 @@ test('Card, Member and Agent rows say who changed what', () => {
  assert.deepEqual(joinedWithAgents.to, { key: 'logInviteRoleAgents', values: [{ key: 'viewer' }, 'SEO'] });
  for (const agents of [[], [hidden], 'not a list', [7]]) assert.deepEqual(describeEntry({ subject: 'member', action: 'invite_link_made', details: { label: 'Nour', role: 'viewer', agents } }, { agentName }).to, { key: 'viewer' }, 'no Agent the reader sees: the Role alone');
  assert.deepEqual(['en', 'ar'].map(language => { const { t } = i18n(language); return t('logInviteRoleAgents', t('contributor'), 'Ads, SEO'); }), ['Contributor · sees Ads, SEO', 'مساهم · بيشوف Ads, SEO']);
+ // A Guest link (#1371): made for an email, used by the Guest who joined with it, a Guest removed; no Role is named.
+ const guestMade = describeEntry({ subject: 'member', action: 'guest_link_made', details: { label: 'sara@client.example', private: 'managers' } });
+ const guestUsed = describeEntry({ subject: 'member', action: 'guest_link_used', person_id: lead, details: { label: 'sara@client.example', person_name: 'Sara', private: 'managers' } });
+ const guestRemoved = describeEntry({ subject: 'member', action: 'guest_removed', person_id: lead, details: { person_name: 'Sara' } });
+ assert.deepEqual([guestMade.act, guestMade.obj, guestMade.to], [['logActGuestLinkMade'], 'sara@client.example', undefined]);
+ assert.deepEqual([guestUsed.act, guestUsed.obj, guestUsed.to], [['logActGuestLinkUsed'], 'sara@client.example', undefined]);
+ assert.deepEqual([guestRemoved.act, guestRemoved.obj], [['logActGuestRemoved'], 'Sara']);
+ assert.deepEqual(['en', 'ar'].map(language => ['logActGuestLinkMade', 'logActGuestLinkUsed', 'logActGuestRemoved'].map(key => i18n(language).t(key))), [['invited as a Guest', 'joined as a Guest with the link for', 'removed the Guest'], ['عزم كضيف', 'انضم كضيف باللينك بتاع', 'شال الضيف']]);
  // A password link (#954): its maker names the Member it is for; the Member who used it is the actor and names no one else.
  const passwordMade = describeEntry({ subject: 'member', action: 'password_link_made', person_id: lead, details: { person_name: 'Nour', private: 'managers' } });
  const passwordUsed = describeEntry({ subject: 'member', action: 'password_link_used', person_id: lead, details: { person_name: 'Nour', private: 'managers' } });

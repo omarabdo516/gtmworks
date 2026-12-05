@@ -59,9 +59,28 @@ export function readDatabase(text) {
  return { tables, functions, triggers, policies };
 }
 
-/** Every database function the product's code calls with `.rpc()`, with a line of each call. @returns {Map<string,string[]>} */
+/**
+ * Every database function the product's code calls with `.rpc()`, and every one an Add-on's code calls by name in its
+ * SQL (`select public.name(`), with a line of each call. An Add-on reaches gtmworks's database through its own role
+ * alone, so a function granted to it is called that way and no other (#1371). @returns {Map<string,string[]>}
+ */
 export function productCalls() {
- return codedCalls(productFiles(productCode).filter(file => !/\.d\.[cm]?ts$/.test(file)).map(file => ({ file, text: readFileSync(file, 'utf8') })));
+ const calls = codedCalls(productFiles(productCode).filter(file => !/\.d\.[cm]?ts$/.test(file)).map(file => ({ file, text: readFileSync(file, 'utf8') })));
+ for (const [name, where] of sqlCalls(productFiles(['addons']).filter(file => !file.includes('/node_modules/')).map(file => ({ file, text: readFileSync(file, 'utf8') }))))
+  calls.set(name, [...(calls.get(name) || []), ...where]);
+ return calls;
+}
+
+/**
+ * Every gtmworks function the given code names in its SQL as `public.name(`, with a `file:line` of each.
+ * @param {{file:string,text:string}[]} sources
+ * @returns {Map<string,string[]>}
+ */
+export function sqlCalls(sources) {
+ /** @type {Map<string,string[]>} */ const calls = new Map();
+ for (const { file, text } of sources) for (const match of text.matchAll(/\bpublic\.(\w+)\(/g))
+  calls.set(match[1], [...(calls.get(match[1]) || []), `${file}:${text.slice(0, match.index).split('\n').length}`]);
+ return calls;
 }
 
 /** The function-name literals an expression can hold: a literal, both branches of a ternary, or a chain of `||`. */
