@@ -308,3 +308,70 @@ test('with no socket to hold, the Conversation still opens on its last messages'
  await expect(page.getByText('The agent engine could not be reached.')).toBeVisible({timeout:20000});
  await expect(page.getByLabel('Message',{exact:true})).toHaveValue('REPLY later');
 });
+
+// #1487: the Agent's thinking in a Turn, from the Engine's reasoning as it streams and as its session keeps it.
+const thinkingTurn='THINK Totals by channel first.\nTHINK Then the week-2 plan.\nDELAY 1\nREPLY The plan is ready.';
+const released=async(conversation:string)=>{
+ await expect.poll(()=>storedOf(conversation),{timeout:20000}).not.toMatch(/^gtmworks-/);
+ const stored=storedOf(conversation);
+ await expect.poll(()=>fake.settings.chat.release(liveOf(stored)?.live??''),{timeout:20000}).toBe(true);
+};
+
+test('the Agent\'s thinking shows live, folds to how long it took, opens with a press, and the person\'s fold holds across Conversations and reloads',async({page})=>{
+ test.setTimeout(120000);
+ const conversation=fresh();
+ await signIn(page,'omar@example.com',`/c/rs-learning/conversations/${conversation}`);
+ await expect(page.getByLabel('Message',{exact:true})).toBeVisible({timeout:20000});
+ await send(page,thinkingTurn);
+ // While the model reasons (its next call held), the block reads "Thinking" with the newest lines of its thought.
+ const live=page.locator('li[data-live] [data-thinking=live]');
+ await expect(live).toContainText('Thinking',{timeout:20000});
+ await expect(live.locator('.think__body')).toContainText('Then the week-2 plan.');
+ await released(conversation);
+ const reply=page.locator('.msg[data-author=agent]');
+ await expect(reply).toHaveText(/The plan is ready\./,{timeout:20000});
+ // After the Turn it reads how long it thought, folded by default, and opens to the text with a press.
+ const fold=reply.locator('[data-thinking=done] .steps__toggle');
+ await expect(fold).toHaveText('Thought briefly');
+ await expect(fold).toHaveAttribute('aria-expanded','false');
+ const body=reply.locator('.think__body');
+ await expect(body).toBeHidden();
+ await fold.click();
+ await expect(body).toBeVisible();
+ await expect(body).toHaveText('Totals by channel first.\nThen the week-2 plan.');
+ // Read back from the Engine after a reload, and open, as the person last left one.
+ await page.reload();
+ await expect(fold).toHaveAttribute('aria-expanded','true',{timeout:20000});
+ await expect(fold).toHaveText('Thought briefly');
+ await expect(body).toHaveText('Totals by channel first.\nThen the week-2 plan.');
+ // Another Conversation's thinking opens too; folding it there folds them by default again, after a reload too.
+ const other=fresh();
+ await open(page,other);
+ await send(page,thinkingTurn);
+ await released(other);
+ await expect(reply).toHaveText(/The plan is ready\./,{timeout:20000});
+ await expect(fold).toHaveAttribute('aria-expanded','true');
+ await fold.click();
+ await expect(body).toBeHidden();
+ await open(page,conversation);
+ await expect(fold).toHaveAttribute('aria-expanded','false',{timeout:20000});
+ await expect(body).toBeHidden();
+ // gtmworks keeps none of the thinking: no row of the Conversations holds it.
+ expect(list(`select count(*)::int as kept from public.conversations c where row_to_json(c)::text like '%week-2 plan%'`)[0].kept).toBe(0);
+});
+
+test('thinking the Engine did not keep shows live, and no empty block is left after the Turn or a reload',async({page})=>{
+ test.setTimeout(120000);
+ const conversation=fresh();
+ await signIn(page,'omar@example.com',`/c/rs-learning/conversations/${conversation}`);
+ await expect(page.getByLabel('Message',{exact:true})).toBeVisible({timeout:20000});
+ await send(page,`UNKEPT\n${thinkingTurn}`);
+ await expect(page.locator('li[data-live] [data-thinking=live]')).toContainText('Thinking',{timeout:20000});
+ await released(conversation);
+ const reply=page.locator('.msg[data-author=agent]');
+ await expect(reply).toHaveText(/The plan is ready\./,{timeout:20000});
+ await expect(page.locator('.think')).toHaveCount(0);
+ await page.reload();
+ await expect(reply).toHaveText(/The plan is ready\./,{timeout:20000});
+ await expect(page.locator('.think')).toHaveCount(0);
+});

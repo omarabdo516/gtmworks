@@ -1,0 +1,1 @@
+| `thinking-label.test.mjs` | A finished thinking block (#1487) reads "Thought for 12s" in whole seconds, "Thought briefly" under two seconds, and "Thought" when its time is not known, in English and in Egyptian Arabic. | 0.1 s | conversation-socket.spec.ts (the block on a person's page) | new (#1487) |

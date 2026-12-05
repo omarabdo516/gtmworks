@@ -10,6 +10,11 @@ import { randomUUID } from 'node:crypto';
 // the turn's first model call. The probe held it for that many seconds; here it is held until the test releases it
 // (`release(live id)`), is steered or stopped, so no test waits a fixed time. Its answers and its stored rows are the ones
 // the probe's lines print; where a part was read in the Engine's code and not run by the probe, its comment says so.
+// Each `THINK <text>` line is the model's reasoning (#1487), read in the Engine's code: streamed before that hold, or after
+// it for a line after `DELAY`, as the pinned Engine streams a model's native reasoning (`reasoning.delta`,
+// tui_gateway/agent_callbacks.py), and kept on the
+// turn's first assistant row (`reasoning`, hermes_state.py) unless the text holds an `UNKEPT` line, as for a provider
+// whose reasoning the Engine does not keep.
 
 // The requests a client that answers them is told the Engine may send (the probe's line 1.3).
 const serverRequests=['approval','clarify','display.install.sudo','preview.act','preview.read','secret','setup_beat','sudo',
@@ -51,7 +56,10 @@ function planOf(text) {
   // Hermes's tool_call runs the tool it names (the probe calls its guarded tool through it).
   return name==='tool_call'&&typeof args?.name==='string'?{name:args.name,args:args.arguments??{}}:{name,args};
  });
- return {held:lines.some(line=>line.startsWith('DELAY ')),calls,reply:lines.find(line=>line.startsWith('REPLY '))?.slice(6)||'fake reply'};
+ const delay=lines.findIndex(line=>line.startsWith('DELAY '));
+ const thinkOf=(from,to)=>lines.slice(from,to).filter(line=>line.startsWith('THINK ')).map(line=>`${line.slice(6)}\n`);
+ const think=delay<0?[thinkOf(0),[]]:[thinkOf(0,delay),thinkOf(delay)];
+ return {held:delay>=0,calls,reply:lines.find(line=>line.startsWith('REPLY '))?.slice(6)||'fake reply',think,kept:!lines.includes('UNKEPT')};
 }
 
 /**
@@ -182,8 +190,15 @@ export function chatSocket(settings,engine) {
   const plan=planOf(text);
   emit(chat,'session.info',infoOf(chat));
   emit(chat,'message.start',{turn_id:hex(12)});
+  const thinks=lines=>{ for(const piece of lines.join('').match(/\S+\s*/g)??[]) emit(chat,'reasoning.delta',{text:piece}); };
+  thinks(plan.think[0]);
+  // The reasoning rides on the first assistant row the turn writes.
+  const said=plan.think.flat().join('').trimEnd();
+  let reasoning=plan.kept&&said?said:null;
+  const thought=row=>{ if(reasoning===null||row.role!=='assistant') return row; const kept={...row,reasoning}; reasoning=null; return kept; };
   if(plan.held) await new Promise(resolve=>{ state.held.set(chat.live,resolve); chat.unhold=resolve; });
   chat.unhold=null;
+  if(!chat.interrupted) thinks(plan.think[1]);
   let reply=plan.reply; let stepped=0;
   if(!chat.interrupted) {
    emit(chat,'thinking.delta',{text:'thinking…'});
@@ -191,7 +206,7 @@ export function chatSocket(settings,engine) {
     const id=`call_${hex(12)}`; const started=Date.now();
     emit(chat,'tool.generating',{name:call.name});
     emit(chat,'tool.start',{tool_id:id,name:call.name,context:'',args:call.args});
-    push(chat,{role:'assistant',content:'',tool_calls:[{id,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}}],finish_reason:'tool_calls'});
+    push(chat,thought({role:'assistant',content:'',tool_calls:[{id,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}}],finish_reason:'tool_calls'}));
     const ran=await runTool(chat,call.name,call.args);
     if(ran.stopped) break;
     stepped++; chat.calls++;
@@ -208,7 +223,7 @@ export function chatSocket(settings,engine) {
    emit(chat,'message.complete',{text:'',usage:usageOf(chat),status:'interrupted'});
   } else {
    for(const word of reply.match(/\S+\s*/g)??[reply]) emit(chat,'message.delta',{text:word});
-   push(chat,{role:'assistant',content:reply,finish_reason:'stop'});
+   push(chat,thought({role:'assistant',content:reply,finish_reason:'stop'}));
    emit(chat,'message.complete',{text:reply,usage:usageOf(chat),status:'complete'});
    if(!chat.titled) { chat.titled=true; emit(chat,'session.title',{session_id:chat.stored,title:reply.slice(0,40)}); }
   }

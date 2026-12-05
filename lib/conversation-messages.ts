@@ -1,9 +1,9 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
 import type { supabase } from './supabase';
-import { readAloudable, type ConversationMessage, type MessageFile } from './conversations';
+import { readAloudable, type ConversationMessage, type MessageFile, type Thought } from './conversations';
 import type { SessionMessage, SessionUsage } from './engine.mjs';
-import { agentEngine, companyEngine, heldSession, seenAgents, stepsBetween } from './engine/handle.mjs';
+import { agentEngine, companyEngine, heldSession, seenAgents, stepsBetween, thoughtTime } from './engine/handle.mjs';
 import { connectionsTool, noteToolSignIns } from './company-apps.mjs';
 import { fileTagName, takeFileTags } from './media-tags.mjs';
 import { ownReplyFile, readReplyFile } from './reply-files.mjs';
@@ -84,6 +84,46 @@ const replyParts=(turn:SessionMessage[],body:string,profile:string)=>{
  const parts=turn.filter(agentWords).map(message=>replyText(message,profile)).filter(text=>text.trim());
  return parts.length>1||(parts.length===1&&parts[0]!==body)?{parts}:{};
 };
+// The model's reasoning the Engine kept with an Agent's message (#1487), as Hermes Desktop's chat reads it from the same
+// rows (chat-messages/hydration.ts): the Engine's display copy when it made one, else the reasoning, else its provider's
+// form, else the readable parts of its structured details (their summaries, texts and thinking, never a signature or
+// opaque data). Empty when the Engine kept none.
+const readableKinds:Record<string,string>={'reasoning.summary':'summary','reasoning.text':'text'};
+function detailsText(details:unknown):string {
+ let blocks=details;
+ if(typeof blocks==='string') {
+  const trimmed=blocks.trim();
+  if(!trimmed.startsWith('[')&&!trimmed.startsWith('{')) return trimmed;
+  try { blocks=JSON.parse(trimmed); } catch { return ''; }
+ }
+ const said:string[]=[];
+ const walk=(node:unknown)=>{
+  if(Array.isArray(node)) { node.forEach(walk); return; }
+  if(!node||typeof node!=='object') return;
+  const record=node as Record<string,unknown>;
+  const field=typeof record.type==='string'?readableKinds[record.type]:undefined;
+  const text=field?record[field]:record.thinking;
+  if(typeof text==='string'&&text.trim()&&!said.includes(text.trim())) said.push(text.trim());
+  for(const [key,value] of Object.entries(record)) if(!['signature','projection','data','type'].includes(key)&&value&&typeof value==='object') walk(value);
+ };
+ walk(blocks);
+ return said.join('\n\n');
+}
+const reasoningOf=(message:SessionMessage)=>{
+ if(message.role!=='assistant'||message.display_kind==='hidden') return '';
+ const shown=message.display_reasoning;
+ if(typeof shown==='string') return shown.trim();
+ const text=[message.reasoning,message.reasoning_content].find(each=>typeof each==='string'&&each.trim());
+ return typeof text==='string'?text.trim():detailsText(message.reasoning_details);
+};
+// A Turn's thinking: what it reasoned before each of its model calls, in order, and how long it thought when the socket
+// holder still knows (`thoughtMsOf`, by the Engine's row of the person's message the Turn answered). None when it kept none.
+const thoughtOf=(turn:SessionMessage[],thoughtMsOf:(row:number)=>number|null):{thought?:Thought}=>{
+ const text=turn.map(reasoningOf).filter(Boolean).join('\n\n');
+ if(!text) return {};
+ const row=rowOf(turn[0]); const ms=row===null?null:thoughtMsOf(row);
+ return {thought:{text,...(ms!==null?{ms}:{})}};
+};
 // The Run that submitted a person's message (#980): the Engine stamps each API Run's input row with its own id
 // (`display_metadata.submission_id`, docs/engine-probes/conversation-read.md), which the page uses to hide a retry's own
 // copy of the message it already shows. Null for a row the Engine did not stamp.
@@ -132,8 +172,9 @@ function namedFiles(message:SessionMessage,id:number,profile:string):{files:Name
 // (lib/stopped-turn.ts): `stopped`, with its steps, the words the Agent had written by then and the files they name, and
 // each question it asked that nobody answered, closed. The Engine's own line in that row is never the Agent's words.
 // A stopped turn's questions nobody answered are drawn closed in that turn, so not as turns of their own too.
+// Each reply and each stopped or cut turn carries its Turn's thinking (#1487), its time by `thoughtMsOf`.
 /** @param {SessionMessage[]} page @param {SessionMessage[]} prefix @param {SessionMessage[]} suffix @param {string} agentName @param {string} profile @param {boolean} newest */
-function pageMessages(page:SessionMessage[],prefix:SessionMessage[],suffix:SessionMessage[],agentName:string,profile:string,newest:boolean):PageMessage[] {
+function pageMessages(page:SessionMessage[],prefix:SessionMessage[],suffix:SessionMessage[],agentName:string,profile:string,newest:boolean,thoughtMsOf:(row:number)=>number|null=()=>null):PageMessage[] {
  const all=[...prefix,...page,...suffix];
  const shown:PageMessage[]=[];
  // The turn a message belongs to, by its first message's own key, so a page read later names the same turn.
@@ -201,14 +242,14 @@ function pageMessages(page:SessionMessage[],prefix:SessionMessage[],suffix:Sessi
    // A cut turn with no step of its own is no turn to draw: the person's message keeps "No reply" (#980). Its questions
    // are drawn where they were asked, as any turn's are.
    if(cut&&!list.length) continue;
-   shown.push({id:idOf(message),author:'agent',author_name:agentName,body:words?replyText(words,profile):'',created_at:atOf(message),turn:turnKey(turn),...(short?{cut:true as const}:{stopped:true as const}),...(words?replyParts(all.slice(turn,index+1),replyText(words,profile),profile):{}),
+   shown.push({id:idOf(message),author:'agent',author_name:agentName,body:words?replyText(words,profile):'',created_at:atOf(message),turn:turnKey(turn),...(short?{cut:true as const}:{stopped:true as const}),...(words?replyParts(all.slice(turn,index+1),replyText(words,profile),profile):{}),...thoughtOf(all.slice(turn,index+1),thoughtMsOf),
     steps:{list,seconds:steps?.seconds??null},...(files.length?{files}:{}),...(missed.length?{missed}:{}),...(!short&&cards.length?{cards}:{})});
    continue;
   }
   if(message?.role==='assistant'&&lastText.get(turn)===index&&hasReply(message,profile)&&!stoppedLater) {
    const steps=stepsBetween(all,turn,index);
    const {files,missed}=namedFiles(message,idOf(message),profile);
-   shown.push({id:idOf(message),author:'agent',author_name:agentName,body,created_at:atOf(message),turn:turnKey(turn),...replyParts(all.slice(turn,index+1),body,profile),steps:{list:(steps?.list??[]).filter(step=>step.tool!==questionTool),seconds:steps?.seconds??null},
+   shown.push({id:idOf(message),author:'agent',author_name:agentName,body,created_at:atOf(message),turn:turnKey(turn),...replyParts(all.slice(turn,index+1),body,profile),...thoughtOf(all.slice(turn,index+1),thoughtMsOf),steps:{list:(steps?.list??[]).filter(step=>step.tool!==questionTool),seconds:steps?.seconds??null},
     ...(files.length?{files}:{}),...(missed.length?{missed}:{})});
   }
  }
@@ -270,7 +311,7 @@ export async function conversationMessagesPage(db:Database,company:string,found:
   // A turn longer than a page starts inside one (`startsTurn` false on its first message), which may hold the answer too.
   if(offset===0&&(read.messages.some(message=>message.tool_name===connectionsTool)||(read.messages.length>0&&!startsTurn(read.messages[0]))))
    await noteToolSignIns(db,{company,conversation:found.id,profile:target.engine.profile,session,person:found.person_id,on:target.engine}).catch(()=>[]);
-  let messages=pageMessages(read.messages,read.prefix,read.suffix,found.agent_name,target.engine.profile,offset===0);
+  let messages=pageMessages(read.messages,read.prefix,read.suffix,found.agent_name,target.engine.profile,offset===0,row=>thoughtTime(found.id,row));
   // A file an Agent named is listed whether or not its work sandbox runs; while it is stopped a file of its work folder
   // says it cannot be read now. One the Engine generated (its images and videos roots) is read from the Engine itself,
   // sandbox or not (#1338). The sandbox is asked once, and only for a page that names a work folder's file.

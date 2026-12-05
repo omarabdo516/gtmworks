@@ -14,12 +14,13 @@ import { Bubble } from '@/app/reply-markdown';
 import { AgentBubble } from '@/app/agent-reply';
 import { artifactsBefore } from '@/lib/reply-embeds.mjs';
 import { MessageBox, postMessage, postMessageAnswer, postMessageWithFilesAnswer, type MessageBoxHandle } from '@/app/conversation-composer';
-import { isAsked, readAloudable, type ConversationMessage, type LeadCard, type RunStepCard, type RunStepSignIn } from '@/lib/conversations';
+import { isAsked, readAloudable, type ConversationMessage, type LeadCard, type RunStepCard, type RunStepSignIn, type Thought } from '@/lib/conversations';
 import { signInToApp } from '@/app/app-sign-in';
 import { appByKey } from '@/lib/app-catalogue.mjs';
 import { appsChanged } from '@/app/company-apps-read';
 import { useAppsReader, useAppsSheet } from '@/app/apps-sheet-open';
 import { StepsList } from '@/app/run-steps';
+import { ThinkingBlock } from '@/app/thinking-block';
 import { LiveTurn, WorkingLine, useLanding, type LiveRun } from '@/app/run-activity';
 import { showRoutines } from '@/app/details-routines';
 import { formOf, scheduleLabel } from '@/lib/routine-schedule.mjs';
@@ -134,7 +135,7 @@ export function ChatPlaceholder({ask}:{ask?:string}) {
 // (#878): its person stopped it, mid-reply or before it wrote any. `card` is what the Run waits on its person for,
 // drawn in its live turn. `retry` (#1408): Try again under the last turn when it was cut off before it replied and no Run
 // was seen to end here.
-export type EngineLive={view:LiveRun|null,reply:string,working:boolean,ending?:'unfinished',stopped?:'reply'|'before'|null,again?:()=>void,retry?:()=>void,card?:ReactNode};
+export type EngineLive={view:LiveRun|null,reply:string,thought?:Thought|null,thinking?:boolean,working:boolean,ending?:'unfinished',stopped?:'reply'|'before'|null,again?:()=>void,retry?:()=>void,card?:ReactNode};
 // A person's message the Engine queued behind the Run working now (#877), still waiting its turn.
 const queuedBehind=(message:ConversationMessage)=>(message.kind==='queued'||message.kind==='sending')&&!!message.behind;
 export function ConversationTurns({slug,company,record,writer,asked,details=false,live:engineLive,names=false}:{slug:string,company:string,record:ConversationRecord,writer:boolean,asked:()=>void,details?:boolean,live:EngineLive,names?:boolean}) {
@@ -185,7 +186,7 @@ export function ConversationTurns({slug,company,record,writer,asked,details=fals
  // is one more keyed item of the list, so no message or the turn itself is drawn again as the queue moves on.
  let liveAt=messages.length;
  while(liveAt>0&&messages[liveAt-1].author==='person'&&queuedBehind(messages[liveAt-1])) liveAt--;
- const withLiveTurn=(turns:ReactNode[])=>!working?turns:[...turns.slice(0,liveAt),<LiveTurn key={`live${live?.run??''}`} view={live} agent={conversation.agent_name} face={conversation.face} c={c} cb={cb} open={landing.open} toggled={landing.toggled} reply={engineLive?.reply} before={artifacts.at(-1)}>{engineLive?.card}</LiveTurn>,...turns.slice(liveAt)];
+ const withLiveTurn=(turns:ReactNode[])=>!working?turns:[...turns.slice(0,liveAt),<LiveTurn key={`live${live?.run??''}`} view={live} agent={conversation.agent_name} face={conversation.face} c={c} cb={cb} open={landing.open} toggled={landing.toggled} reply={engineLive?.reply} thought={engineLive?.thought} thinking={engineLive?.thinking} before={artifacts.at(-1)}>{engineLive?.card}</LiveTurn>,...turns.slice(liveAt)];
  // A question the Agent asked (#1328) is drawn from the session once its live card was, or as the chat opens: it never
  // rises in again, nor does its card.
  const rise=(index:number)=>rises(drawn[index])&&!isAsked(messages[index])&&!(messages[index].author==='agent'&&landing.landed(messages[index].id))?' msg-in':'';
@@ -237,6 +238,8 @@ export function ConversationTurns({slug,company,record,writer,asked,details=fals
     {(message.kind==='fromAgent'||message.kind==='toAgent')&&message.to&&<span className="sender__to">{cb('agentMessageTo',message.to)}</span>}
     {/* A Routine's result in the team chat (#1029): the Agent's own output, named as that Routine's. */}
     {message.kind==='routine'&&message.to&&<span className="sender__to"><bdi dir="auto">{t('teamChatRoutineResult',message.to)}</bdi></span>}<ReaderTime at={message.created_at} className="sender__time"/></div>
+   {/* The Turn's thinking (#1487), above its Steps, as the Engine kept it. */}
+   {message.thought&&<ThinkingBlock thought={message.thought} c={c}/>}
    {!!message.steps?.list.length&&<StepsList steps={message.steps} c={c} cb={cb} opened={landing.opened(message.id)}/>}
    {/* The reply's words as Markdown (#1474), a link the Agent says still one its person can open (#1133); a long one
        folds, unless it landed while its person watched it being written. */}

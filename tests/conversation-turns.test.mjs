@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { fakeHermes } from './fake-hermes.mjs';
 import { forgetListeners } from '../lib/engine/transport.mjs';
-import { followTurns, forgetTurns, heldSession, openTurn, openTurns, sendTurn, stopTurn, turnEvents, turnRows } from '../lib/engine/turns.mjs';
+import { followTurns, forgetTurns, heldSession, openTurn, openTurns, sendTurn, stopTurn, thoughtTime, turnEvents, turnRows } from '../lib/engine/turns.mjs';
 
 // The socket holder (#1473, ADR 0046 items 1 and 2): a private Conversation's Turns on the Engine's own chat socket,
 // driven through the Hermes wire fake as the probe recorded the pinned Engine (tests/fake-hermes-socket.mjs). Each case
@@ -27,7 +27,7 @@ async function until(check,what) {
  for(;;) { const got=check(); if(got) return got; if(Date.now()>ends) assert.fail(`waited for ${what}`); await new Promise(resolve=>setTimeout(resolve,5)); }
 }
 // What a reader sees of a Conversation: each event in its own words, without its number.
-const read=(conversation,since=0)=>turnEvents(conversation,since).map(event=>event.kind==='turn'?'turn':event.kind==='delta'?event.text:event.kind==='end'?`end ${event.outcome}`:`${event.step.tool} ${event.step.state}`);
+const read=(conversation,since=0)=>turnEvents(conversation,since).map(event=>event.kind==='turn'?'turn':event.kind==='delta'?event.text:event.kind==='thought'?`thought ${event.text}`:event.kind==='end'?`end ${event.outcome}`:`${event.step.tool} ${event.step.state}`);
 const ended=(conversation,count=1)=>until(()=>turnEvents(conversation,0).filter(event=>event.kind==='end').length>=count,'the Turn to end');
 // The live session the fake holds for a stored one, to hold or release its Turn as the probe's slow model did.
 const liveOf=stored=>[...fake.settings.chat.live.values()].find(chat=>chat.stored===stored);
@@ -391,4 +391,42 @@ test('an Engine that cannot be reached is answered unreachable, and nothing is s
  const gone={...connection,managementAddress:'http://127.0.0.1:9'};
  assert.deepEqual(await openTurns(gone,{conversation,session:null}),{state:'unreachable'});
  assert.deepEqual(await sendTurn({conversation,text:'hello'}),{state:'notOpen'});
+});
+
+test('the model\'s reasoning is the Turn\'s thinking, timed from the Turn\'s start to its last words of thought, and its time is kept with the Turn\'s end',async t=>{
+ const conversation=randomUUID();
+ const {session}=await openTurns(connection,{conversation,session:null});
+ // The clock is the test's: the Turn begins and starts thinking at 1000, thinks on until 13000, then runs a Step and
+ // writes its reply.
+ t.mock.timers.enable({apis:['Date'],now:1000});
+ await sendTurn({conversation,text:'THINK Totals by channel\nDELAY 1\nTHINK first.\nCALL skills_list {}\nREPLY Here it is.'});
+ await until(()=>turnEvents(conversation,0).some(event=>event.kind==='thought'&&event.text.includes('channel')),'the thinking to stream');
+ assert.equal(turnEvents(conversation,0).filter(event=>event.kind==='thought').at(-1).ms,0,'how long it has thought so far');
+ t.mock.timers.setTime(13000);
+ fake.settings.chat.release(liveOf(session).live);
+ await until(()=>turnEvents(conversation,0).some(event=>event.kind==='step'),'the Step to start');
+ t.mock.timers.setTime(20000);
+ await ended(conversation);
+ const thoughts=turnEvents(conversation,0).filter(event=>event.kind==='thought');
+ assert.equal(thoughts.map(event=>event.text).join(''),'Totals by channel\nfirst.\n');
+ assert.equal(thoughts.at(-1).ms,12000,'from the Turn\'s start to its last words of thought');
+ assert.deepEqual(read(conversation).filter(line=>!line.startsWith('thought')),['turn','skills_list started','skills_list done','Here ','it ','is.','end done']);
+ const end=turnEvents(conversation,0).find(event=>event.kind==='end');
+ // Writing the reply after the thinking is no thinking: its time is the thinking's alone.
+ assert.equal(end.thought,12000);
+ assert.equal(thoughtTime(conversation,end.row),12000,'read back by the row of the message the Turn answered');
+ assert.equal(thoughtTime(conversation,end.row+1000),null);
+ // The Engine keeps the reasoning in its session; gtmworks keeps none of it.
+ assert.equal(fake.settings.sessions.get(session).messages.find(row=>row.role==='assistant').reasoning,'Totals by channel\nfirst.');
+});
+
+test('a Turn with no reasoning has no thinking, and no time is kept for it',async()=>{
+ const conversation=randomUUID();
+ await openTurns(connection,{conversation,session:null});
+ await sendTurn({conversation,text:'REPLY plain'});
+ await ended(conversation);
+ const end=turnEvents(conversation,0).find(event=>event.kind==='end');
+ assert.equal(turnEvents(conversation,0).some(event=>event.kind==='thought'),false);
+ assert.equal('thought' in end,false);
+ assert.equal(thoughtTime(conversation,end.row),null);
 });

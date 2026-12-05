@@ -1,0 +1,6 @@
+{
+ "issue": 1487,
+ "date": "2026-12-05",
+ "en": { "title": "See how the agent thought", "body": "In a private conversation on the agent's own chat, a reply shows the agent's thinking live as it reasons, then folds it to one line saying how long it thought, which opens to the text, and your browser remembers whether you keep it open." },
+ "ar": { "title": "شوف الوكيل فكّر إزاي", "body": "في المحادثة الخاصة على شات الوكيل نفسه، الرد بيعرض تفكير الوكيل وهو بيفكر، وبعدين بيطويه في سطر واحد بيقول فكّر قد إيه، تدوس عليه يفتح الكلام، والمتصفح بتاعك بيفتكر إذا كنت بتسيبه مفتوح." }
+}

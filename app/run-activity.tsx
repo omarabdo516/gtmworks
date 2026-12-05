@@ -13,6 +13,8 @@ import { StepsList, stepName, type StepsBidiText, type StepsText } from '@/app/r
 import type { LiveView } from '@/lib/live-steps.mjs';
 import { anyAgent, takeFileTags } from '@/lib/media-tags.mjs';
 import { AgentBubble } from '@/app/agent-reply';
+import { ThinkingBlock } from '@/app/thinking-block';
+import type { Thought } from '@/lib/conversations';
 
 // The Run's view while the place it works in waits on it, null while there is none to draw: nothing works, or no Run has
 // reached the Engine yet, which the line reads as "Thinking" (#756). A view stays drawn once its Run's events end
@@ -70,7 +72,8 @@ function ActivityLine({view,writing,working,agent,face,c,cb}:{view:LiveView,writ
 // steps it finished so far (`view`, null until the Run's live read answers), in the list the reply will carry, open as
 // the person left it for this Run (`open`, `toggled`). `reply` (#876): the reply's words so far, as the model writes them.
 // `children`: what the Run waits on its person for, drawn under its words (#878: a question or a request to act).
-export function LiveTurn({view,agent,face,c,cb,open,toggled,reply,before,children}:{view:LiveView|null,agent:string,face:string,c:StepsText,cb:StepsBidiText,open:boolean,toggled:(open:boolean)=>void,reply?:string,before?:Map<string,number>,children?:ReactNode}) {
+// `thought` (#1487): a socket Turn's thinking so far, above its Steps, live while the model reasons now (`thinking`).
+export function LiveTurn({view,agent,face,c,cb,open,toggled,reply,thought,thinking=false,before,children}:{view:LiveView|null,agent:string,face:string,c:StepsText,cb:StepsBidiText,open:boolean,toggled:(open:boolean)=>void,reply?:string,thought?:Thought|null,thinking?:boolean,before?:Map<string,number>,children?:ReactNode}) {
  // Its face is 24px and alive, in the state the chat's head and the sidebar show (#700): thinking until the Run's first
  // step, working after it. Past replies are 20px and still.
  const state=useAgentState(face,'working');
@@ -80,6 +83,7 @@ export function LiveTurn({view,agent,face,c,cb,open,toggled,reply,before,childre
  const written=reply?takeFileTags(reply,anyAgent).body:'';
  return <li className="turn turn--agent msg" data-author="agent" data-live>
   <div className="sender"><span aria-hidden="true"><AgentFace agent={face} size={24} state={state} live/></span><bdi>{agent}</bdi></div>
+  {thought&&<ThinkingBlock thought={thought} live={thinking} c={c}/>}
   {!!view?.steps.length&&<StepsList steps={{list:view.steps,seconds:null}} c={c} cb={cb} opened={open} toggled={toggled}/>}
   {/* Drawn as Markdown as it is written (#1474), never folded while it is. */}
   {!!written&&<AgentBubble text={written} c={c} writing before={before}/>}

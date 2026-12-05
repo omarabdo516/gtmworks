@@ -1355,6 +1355,23 @@ dialog.gw.modal:not([open]) { display: none; }
 .gw .step__ck { width: 12px; height: 12px; }
 .gw .steps__list.is-just .step { animation: gw-rise 240ms var(--gw-ease-out) both; animation-delay: calc(var(--i, 0) * 45ms); }
 .gw .steps__list.is-just .step__ck path { stroke-dasharray: 40; stroke-dashoffset: 40; animation: gw-draw-check 320ms var(--gw-ease-out) forwards; animation-delay: calc(var(--i, 0) * 45ms + 160ms); }
+/* The Agent's thinking in a Turn (#1487; design-reference-conversation/5-reading-a-reply.html: .think, .think__live,
+   .think__body): "Thinking" with its newest three lines, faint, while it streams; then a fold in the steps' own toggle,
+   which opens to the whole text in quiet grey along the steps' thin line, so it never reads as the reply. */
+.gw .think { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; }
+.gw .think__live { display: inline-flex; align-items: center; gap: 4px; margin: 0; padding: 2px 8px; font-size: var(--gw-fs-xs); line-height: 18px; color: var(--gw-text-2); }
+.gw .think__live .gw-icon { width: 14px; height: 14px; }
+.gw .think__live > span { animation: gw-breathe 1.4s ease-in-out infinite; }
+.gw .think__body {
+  margin: 6px 0 4px; margin-inline-start: 12px; padding-inline-start: 12px; border-inline-start: 1px solid var(--gw-border-2);
+  max-width: 560px; font-size: var(--gw-fs-sm); line-height: 1.6; color: var(--gw-text-3); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.gw .think__body[hidden] { display: none; }
+.gw .think__body--live {
+  display: flex; flex-direction: column; justify-content: flex-end; max-height: calc(1.6em * 3); overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 1.6em); mask-image: linear-gradient(180deg, transparent 0, #000 1.6em);
+}
+@media (prefers-reduced-motion: reduce) { .gw .think__live > span { animation: none; } }
 .gw .tool-tile--ink { background: var(--gw-primary); color: var(--gw-on-primary); box-shadow: none; }
 .gw .tool-tile--ink .gw-icon { width: 22px; height: 22px; }
 /* The other side of a message between Agents in a team chat (#1031; design-reference: .sender__to). */

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { agentEngine, companyEngine, turnEnded, turnRows } from '@/lib/engine/handle.mjs';
 import { routeAllowed } from '@/lib/route-permissions.mjs';
-import { liveLines, type LiveDelta, type LiveHeld, type LiveLine } from '@/lib/live-steps.mjs';
+import { liveLines, type LiveDelta, type LiveHeld, type LiveLine, type LiveThought } from '@/lib/live-steps.mjs';
 import { runEnd, type RunEnd } from '@/lib/run-outcome.mjs';
 import { ranOutAccounts } from '@/lib/ran-out-accounts.mjs';
 import { placedName, readProviderNames } from '@/lib/provider-names.mjs';
@@ -31,7 +31,7 @@ import { pausedTurn } from '@/lib/paused-turn.mjs';
 // A turn the Engine lost in a restart (#1407, lib/paused-turn.mjs) is the Run followed, or holds it back: `{heldBy}` names
 // that turn's Run, the read ends, and the page offers its Discard. The row keeps every Run it holds, since the Engine
 // runs the ones behind it once the lost one is discarded.
-type Line=LiveLine|LiveDelta|LiveAskingLine|LiveMade|LiveHeld;
+type Line=LiveLine|LiveDelta|LiveThought|LiveAskingLine|LiveMade|LiveHeld;
 type Database=Awaited<ReturnType<typeof supabase>>;
 type Engine=Extract<Awaited<ReturnType<typeof agentEngine>>,{state:'found'}>['engine'];
 // no-transform: the server's compression would hold the lines back until enough of them came.
