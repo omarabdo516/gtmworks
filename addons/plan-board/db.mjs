@@ -7,6 +7,8 @@ import { adminsAlone, uuid } from './contract.mjs';
 import { Refused } from './refused.mjs';
 import { firstLabels, isColour } from './labels.mjs';
 import { isZone, nextDue, reminders, repeats } from './dates.mjs';
+import { isOwnSticker } from './stickers.mjs';
+import { imageTypes } from './files.mjs';
 
 // The Plan board's data (#1367, ADR 0045 item 2): a schema of its own in gtmworks's database, `plan_board`, reached by the
 // Add-on's own role, which reaches nothing of gtmworks's but the Companies its rows belong to. So a backup of the install
@@ -103,11 +105,22 @@ async function recordActivity(db,by,{board,kind,list=null,card=null,before=null,
 }
 
 const listColumns='l.id,l.name,l.position,l.archived_at as "archivedAt",l.colour,l.collapsed,l.pinned,l.card_limit as "cardLimit"';
-// A Plan card as the page draws it: its place, its name, its dates, and the people and labels on it (#1372).
+/** An attachment as the page draws it (#1375). */
+const attachmentColumns=`a.id,a.name,a.file,a.type,a.size,a.url,a.created_by as "by",a.created_at as "at"`;
+/** A sticker placed on a card front as the page draws it (#1375): gtmworks's own by its name, or an upload by its file. */
+const stickerColumns=`s.id,s.sticker,(select u.file from plan_board.sticker_uploads u where u.id=s.upload) as file,s.x,s.y,s.rotate`;
+// A Plan card as the page draws it: its place, its name, its dates, and the people and labels on it (#1372); its
+// attachments, newest first, its cover and the stickers on its front, in the order they were placed (#1375).
 const cardColumns=`c.id,c.list_id as "list",c.name,c.position,c.start_at as "start",c.due_at as "due",c.complete,
  c.repeat,c.reminder,
  coalesce((select array_agg(m.person_id order by m.added_at,m.person_id) from plan_board.card_members m where m.card_id=c.id),'{}') as members,
- coalesce((select array_agg(x.label_id order by l.created_at,l.id) from plan_board.card_labels x join plan_board.labels l on l.id=x.label_id where x.card_id=c.id),'{}') as labels`;
+ coalesce((select array_agg(x.label_id order by l.created_at,l.id) from plan_board.card_labels x join plan_board.labels l on l.id=x.label_id where x.card_id=c.id),'{}') as labels,
+ coalesce((select json_agg(json_build_object('id',a.id,'name',a.name,'file',a.file,'type',a.type,'size',a.size,'url',a.url,'by',a.created_by,'at',a.created_at)
+  order by a.created_at desc,a.id) from plan_board.attachments a where a.card_id=c.id),'[]') as attachments,
+ case when c.cover_attachment is null and c.cover_colour is null then null
+  else json_build_object('attachment',c.cover_attachment,'colour',c.cover_colour,'size',c.cover_size) end as cover,
+ coalesce((select json_agg(json_build_object('id',s.id,'sticker',s.sticker,'file',(select u.file from plan_board.sticker_uploads u where u.id=s.upload),
+  'x',s.x,'y',s.y,'rotate',s.rotate) order by s.placed_at,s.id) from plan_board.card_stickers s where s.card_id=c.id),'[]') as stickers`;
 const labelColumns='id,name,colour';
 /**
  * Whether the person `p` (a row of plan_board.people) reads the board $2 (#1370): any board but a private one, which only
@@ -117,8 +130,49 @@ const readsBoard=`(p.role='owner' or exists(select 1 from plan_board.boards b wh
  or exists(select 1 from plan_board.members m where m.board_id=$2 and m.person_id=p.person_id))`;
 /** A date as the API sends it: ISO 8601 or null. @param {Date|null} at */
 const iso=at=>at?at.toISOString():null;
+/** An attachment row as the API sends it. @param {any} row */
+const attachmentOf=row=>({...row,size:row.size===null?null:Number(row.size),at:new Date(row.at).toISOString()});
 /** A card row with its dates as the API sends them. @param {any} card */
-const cardOf=card=>({...card,start:iso(card.start),due:iso(card.due)});
+const cardOf=card=>({...card,start:iso(card.start),due:iso(card.due),attachments:(card.attachments??[]).map(attachmentOf)});
+
+// A Plan card's attachments, cover and stickers (#1375, spec #1365 stories 45 to 47). A file's bytes are in the install's
+// storage under the Company, which gtmworks's gate keeps (contract.mjs, fileHeaders): the store keeps its id, name, type
+// and size, and says which files to delete once their rows are gone.
+/** The colours a cover may be: a list's (DESIGN.md), as the database checks. */
+const coverColours=Object.freeze(['green','amber','red','violet','blue','sky','teal','rose','indigo','slate']);
+/** The most stickers one card front holds. */
+const largestStickers=30;
+/** An attachment's name: trimmed, its lines joined, 1 to 256 characters. @param {unknown} value */
+function attachmentName(value) {
+ if(typeof value!=='string') throw new Refused(400,'nameMissing');
+ const name=value.replace(/\s+/g,' ').trim();
+ if(!name) throw new Refused(400,'nameMissing');
+ if([...name].length>256) throw new Refused(400,'nameTooLong');
+ return name;
+}
+/** A link's address: http or https, whole, at most 2048 characters. @param {unknown} value */
+function linkOf(value) {
+ if(typeof value!=='string') throw new Refused(400,'linkInvalid');
+ const typed=value.trim();
+ try {
+  const url=new URL(typed);
+  if((url.protocol!=='http:'&&url.protocol!=='https:')||!url.hostname||url.href.length>2048||/\s/.test(url.href)) throw new Error();
+  return url.href;
+ } catch { throw new Refused(400,'linkInvalid'); }
+}
+/** A file the gate stored for the request: its id, size and type (contract.mjs, fileHeaders). @typedef {{id:string,size:number,type:string}} Stored */
+/** Where a sticker stands on a card front, in hundredths across and down, and how far it is turned. @param {Record<string,unknown>} body @param {{x:number,y:number,rotate:number}} [was] */
+function stickerPlace(body,was) {
+ const at=(/** @type {string} */ field,/** @type {number} */ least,/** @type {number} */ most)=>{
+  const value=body[field]===undefined&&was?was[/** @type {'x'} */(field)]:body[field];
+  if(typeof value!=='number'||!Number.isFinite(value)||value<least||value>most) throw new Refused(400,'placeInvalid');
+  return value;
+ };
+ // A sticker placed with no turn stands straight.
+ const rotate=body.rotate===undefined&&!was?0:at('rotate',-180,180);
+ if(!Number.isInteger(rotate)) throw new Refused(400,'placeInvalid');
+ return {x:at('x',0,100),y:at('y',0,100),rotate};
+}
 /** A date a person set: an ISO 8601 instant with its offset (Z or ±hh:mm, so it names one instant wherever the Add-on runs), or null to take it off. @param {unknown} value @param {string} reason */
 function dateOf(value,reason) {
  if(value===null) return null;
@@ -410,7 +464,8 @@ export function boardStore(url) {
   const [found]=await db.query('select c.board_id as board from plan_board.cards c where c.id=$1 and c.company_id=$2',[idOf(id),by.company]);
   if(!found) throw notFound();
   await lockedBoard(db,by,found.board);
-  const [card]=await db.query(`select c.id,c.board_id as board,c.list_id as list,c.name,c.position,c.start_at,c.due_at,c.complete,c.repeat,c.repeat_zone,c.reminder
+  const [card]=await db.query(`select c.id,c.board_id as board,c.list_id as list,c.name,c.position,c.start_at,c.due_at,c.complete,c.repeat,c.repeat_zone,c.reminder,
+   c.cover_attachment,c.cover_colour,c.cover_size
    from plan_board.cards c join plan_board.lists l on l.id=c.list_id where c.id=$1 and c.archived_at is null and l.archived_at is null`,[idOf(id)]);
   if(!card) throw notFound();
   // Its list moved to another board before the lock was taken: the page reads the board again.
@@ -419,6 +474,37 @@ export function boardStore(url) {
  };
  /** A card as the page draws it. @param {Connection} db @param {string} id */
  const cardRead=async(db,id)=>cardOf((await db.query(`select ${cardColumns} from plan_board.cards c where c.id=$1`,[id]))[0]);
+ /** An attachment of an open card of the Company, its board locked for the change. @param {Connection} db @param {Asker} by @param {string} id */
+ const lockedAttachment=async(db,by,id)=>{
+  const [found]=await db.query('select card_id as card from plan_board.attachments where id=$1 and company_id=$2',[idOf(id),by.company]);
+  if(!found) throw notFound();
+  const card=await lockedCard(db,by,found.card);
+  const [attachment]=await db.query('select id,name,file,card_id as card from plan_board.attachments where id=$1',[idOf(id)]);
+  if(!attachment||attachment.card!==card.id) throw notFound();
+  return {card,attachment};
+ };
+ /** A sticker placed on an open card of the Company, its board locked for the change. @param {Connection} db @param {Asker} by @param {string} id */
+ const lockedSticker=async(db,by,id)=>{
+  const [found]=await db.query('select card_id as card from plan_board.card_stickers where id=$1 and company_id=$2',[idOf(id),by.company]);
+  if(!found) throw notFound();
+  const card=await lockedCard(db,by,found.card);
+  const [sticker]=await db.query('select id,x,y,rotate,card_id as card from plan_board.card_stickers where id=$1',[idOf(id)]);
+  if(!sticker||sticker.card!==card.id) throw notFound();
+  return {card,sticker};
+ };
+ /**
+  * A card's cover set as asked (null takes it off), and an activity entry with the cover before and after; the same
+  * cover writes nothing. @param {Connection} db @param {Asker} by @param {any} card the card as read locked
+  * @param {{attachment:string|null,colour:string|null,size:string}|null} cover
+  */
+ const coverSet=async(db,by,card,cover)=>{
+  const before=card.cover_attachment||card.cover_colour?{attachment:card.cover_attachment,colour:card.cover_colour,size:card.cover_size}:null;
+  const after=cover&&(cover.attachment||cover.colour)?cover:null;
+  if(JSON.stringify(before)===JSON.stringify(after)) return;
+  await db.query('update plan_board.cards set cover_attachment=$2,cover_colour=$3,cover_size=$4 where id=$1',[card.id,after?.attachment??null,after?.colour??null,after?.size??card.cover_size]);
+  Object.assign(card,{cover_attachment:after?.attachment??null,cover_colour:after?.colour??null,cover_size:after?.size??card.cover_size});
+  await recordActivity(db,by,{...aboutCard(card),kind:'card.cover_changed',before:{cover:before},after:{cover:after}});
+ };
  /** A label of a board of the Company, its board locked for the change. @param {Connection} db @param {Asker} by @param {string} id */
  const lockedLabel=async(db,by,id)=>{
   const [found]=await db.query('select board_id as board from plan_board.labels where id=$1 and company_id=$2',[idOf(id),by.company]);
@@ -897,6 +983,178 @@ export function boardStore(url) {
    return cardRead(db,card.id);
   }),
 
+  // ---------- a Plan card's attachments, cover and stickers (#1375) ----------
+
+  /**
+   * A file or a link attached to an open Plan card (story 45): a file the gate stored for the request, by the name it was
+   * sent with, or a link by its address and the display text it shows (its address when none is given). With `cover`,
+   * the file is an image the card's cover is made of (story 46): it is attached, then made the cover. An activity entry.
+   * @param {Asker} by @param {string} cardId @param {{stored?:Stored|null,name?:unknown,url?:unknown,cover?:boolean}} asked
+   */
+  attach:(by,cardId,{stored=null,name,url,cover=false})=>inCompany(by.company,async db=>{
+   const card=await lockedCard(db,by,cardId);
+   let row;
+   if(stored) {
+    // A board an Administrator asked to delete (#1367) takes no new file: gtmworks's worker deletes the Company's files
+    // stored up to the request, so one stored after it on a board that goes would be left behind.
+    const erasing=await db.query(`select 1 from plan_board.boards b join public.addon_erasures e on e.company_id=b.company_id
+     and e.addon='plan-board' and e.erased_at is null and b.made_at<=e.requested_at where b.id=$1`,[card.board]);
+    if(erasing.length) throw new Refused(409,'erasing');
+    const said=attachmentName(name);
+    if(cover&&!imageTypes.includes(stored.type)) throw new Refused(400,'notImage');
+    [row]=await db.query(`insert into plan_board.attachments as a(company_id,board_id,card_id,name,file,type,size,created_by) values ($1,$2,$3,$4,$5,$6,$7,$8)
+     returning ${attachmentColumns}`,[by.company,card.board,card.id,said,stored.id,stored.type,stored.size,by.person]);
+   } else {
+    if(cover) throw new Refused(400,'notImage');
+    const link=linkOf(url);
+    const typed=typeof name==='string'?name.replace(/\s+/g,' ').trim():'';
+    const said=typed?attachmentName(typed):[...link].slice(0,256).join('');
+    [row]=await db.query(`insert into plan_board.attachments as a(company_id,board_id,card_id,name,url,created_by) values ($1,$2,$3,$4,$5,$6)
+     returning ${attachmentColumns}`,[by.company,card.board,card.id,said,link,by.person]);
+   }
+   const attachment=attachmentOf(row);
+   await recordActivity(db,by,{...aboutCard(card),kind:'card.attachment_added',after:{attachment}});
+   if(cover) await coverSet(db,by,card,{attachment:attachment.id,colour:null,size:card.cover_size});
+   return {...await cardRead(db,card.id),attachment:attachment.id};
+  }),
+  /** An attachment renamed (a link's display text changed). @param {Asker} by @param {string} id @param {{name?:unknown}} body */
+  renameAttachment:(by,id,body)=>inCompany(by.company,async db=>{
+   const {card,attachment}=await lockedAttachment(db,by,id);
+   const name=attachmentName(body.name);
+   if(name!==attachment.name) {
+    await db.query('update plan_board.attachments set name=$2 where id=$1',[attachment.id,name]);
+    await recordActivity(db,by,{...aboutCard(card),kind:'card.attachment_renamed',before:{attachment:attachment.id,name:attachment.name},after:{attachment:attachment.id,name}});
+   }
+   return cardRead(db,card.id);
+  }),
+  /**
+   * An attachment deleted from its card, and the card's cover with it when it was the cover. The answer names the file to
+   * delete from storage. @param {Asker} by @param {string} id @returns {Promise<{card:any,drop:string[]}>}
+   */
+  deleteAttachment:(by,id)=>inCompany(by.company,async db=>{
+   const {card,attachment}=await lockedAttachment(db,by,id);
+   await db.query('delete from plan_board.attachments where id=$1',[attachment.id]);
+   await recordActivity(db,by,{...aboutCard(card),kind:'card.attachment_deleted',before:{attachment:attachment.id,name:attachment.name}});
+   if(card.cover_attachment===attachment.id) await recordActivity(db,by,{...aboutCard(card),kind:'card.cover_changed',
+    before:{cover:{attachment:attachment.id,colour:null,size:card.cover_size}},after:{cover:null}});
+   return {card:await cardRead(db,card.id),drop:attachment.file?[attachment.file]:[]};
+  }),
+  /**
+   * A card's cover (story 46): one of its image attachments or a colour, and its size, half or full; null takes it off.
+   * A size alone changes the size of the cover the card has. An activity entry, with the cover before and after.
+   * @param {Asker} by @param {string} cardId @param {{attachment?:unknown,colour?:unknown,size?:unknown}|null} body
+   */
+  setCover:(by,cardId,body)=>inCompany(by.company,async db=>{
+   const card=await lockedCard(db,by,cardId);
+   if(body===null) { await coverSet(db,by,card,null); return cardRead(db,card.id); }
+   if(body.size!==undefined&&body.size!=='half'&&body.size!=='full') throw new Refused(400,'sizeInvalid');
+   const size=/** @type {string} */(body.size??card.cover_size);
+   if(body.attachment!==undefined&&body.colour!==undefined) throw new Refused(400,'oneChange');
+   if(body.attachment!==undefined) {
+    if(typeof body.attachment!=='string'||!uuid.test(body.attachment)) throw new Refused(400,'attachmentInvalid');
+    const [image]=await db.query('select id,type from plan_board.attachments where id=$1 and card_id=$2',[body.attachment.toLowerCase(),card.id]);
+    if(!image) throw new Refused(400,'attachmentInvalid');
+    if(!imageTypes.includes(image.type)) throw new Refused(400,'notImage');
+    await coverSet(db,by,card,{attachment:image.id,colour:null,size});
+   } else if(body.colour!==undefined) {
+    if(!coverColours.includes(/** @type {any} */(body.colour))) throw new Refused(400,'colourInvalid');
+    await coverSet(db,by,card,{attachment:null,colour:/** @type {string} */(body.colour),size});
+   } else {
+    if(body.size===undefined) throw new Refused(400,'oneChange');
+    if(!card.cover_attachment&&!card.cover_colour) throw new Refused(400,'noCover');
+    await coverSet(db,by,card,{attachment:card.cover_attachment,colour:card.cover_colour,size});
+   }
+   return cardRead(db,card.id);
+  }),
+
+  /**
+   * Who may read a file (#1375): an attachment's file, whoever reads its board; a person's uploaded sticker, that person,
+   * and whoever reads a board where it is placed on a card. Its name, type and size; the missing page for anyone else.
+   * @param {Asker} by @param {string} file the file's id in storage
+   */
+  fileOf:(by,file)=>inCompany(by.company,async db=>{
+   const id=idOf(file);
+   const [attached]=await db.query('select board_id as board,name,type,size from plan_board.attachments where file=$1 and company_id=$2',[id,by.company]);
+   if(attached) { await readBoard(db,by,attached.board); return {name:attached.name,type:attached.type,size:Number(attached.size)}; }
+   const [upload]=await db.query('select id,person_id as person,type from plan_board.sticker_uploads where file=$1 and company_id=$2',[id,by.company]);
+   if(!upload) throw notFound();
+   const named={name:`sticker.${upload.type.slice(6)}`,type:upload.type,size:null};
+   if(by.person&&upload.person===by.person) return named;
+   for(const {board} of await db.query('select distinct board_id as board from plan_board.card_stickers where upload=$1',[upload.id])) {
+    if((await accessOf(db,by,board)).reads) return named;
+   }
+   throw notFound();
+  }),
+
+  /** The stickers the person uploaded, newest first (story 47). @param {Asker} by */
+  myStickers:by=>inCompany(by.company,async db=>db.query(`select id,file,type from plan_board.sticker_uploads where company_id=$1 and person_id=$2
+   order by created_at desc,id`,[by.company,by.person])),
+  /** A sticker the person uploaded: an image the gate stored for the request. @param {Asker} by @param {Stored|null} stored */
+  uploadSticker:(by,stored)=>inCompany(by.company,async db=>{
+   if(!stored) throw new Refused(400,'fileMissing');
+   if(!imageTypes.includes(stored.type)) throw new Refused(400,'notImage');
+   const [row]=await db.query(`insert into plan_board.sticker_uploads(company_id,person_id,file,type) values ($1,$2,$3,$4) returning id,file,type`,
+    [by.company,by.person,stored.id,stored.type]);
+   return row;
+  }),
+  /**
+   * A sticker the person uploaded deleted, and from every card it was placed on, each an activity entry of its board.
+   * The answer names the file to delete from storage. @param {Asker} by @param {string} id @returns {Promise<{id:string,drop:string[]}>}
+   */
+  deleteSticker:(by,id)=>inCompany(by.company,async db=>{
+   const [upload]=await db.query('select id,file from plan_board.sticker_uploads where id=$1 and company_id=$2 and person_id=$3',[idOf(id),by.company,by.person]);
+   if(!upload) throw notFound();
+   const placed=await db.query('select distinct board_id as board from plan_board.card_stickers where upload=$1 order by 1',[upload.id]);
+   // Each board it is on locked, in order, so its removal from each is in that board's line of changes.
+   for(const {board} of placed) { await db.query('select id from plan_board.boards where id=$1 for update',[board]); db.took(board); }
+   const gone=await db.query(`delete from plan_board.card_stickers s using plan_board.cards c where s.upload=$1 and c.id=s.card_id
+    returning s.id,s.board_id as board,s.card_id as card,c.list_id as list`,[upload.id]);
+   for(const one of gone) await recordActivity(db,by,{board:one.board,list:one.list,card:one.card,kind:'card.sticker_removed',before:{sticker:one.id}});
+   await db.query('delete from plan_board.sticker_uploads where id=$1',[upload.id]);
+   return {id:upload.id,drop:[upload.file]};
+  }),
+  /**
+   * A sticker placed on an open Plan card's front (story 47): one of gtmworks's own by its name, or one the person
+   * uploaded, where its centre stands and how far it is turned. At most 30 on a card. An activity entry.
+   * @param {Asker} by @param {string} cardId @param {Record<string,unknown>} body
+   */
+  placeSticker:(by,cardId,body)=>inCompany(by.company,async db=>{
+   const card=await lockedCard(db,by,cardId);
+   const place=stickerPlace(body);
+   let upload=null, sticker=null;
+   if(body.upload!==undefined) {
+    if(body.sticker!==undefined||typeof body.upload!=='string'||!uuid.test(body.upload)) throw new Refused(400,'stickerInvalid');
+    [upload]=await db.query('select id from plan_board.sticker_uploads where id=$1 and company_id=$2 and person_id=$3',[body.upload.toLowerCase(),by.company,by.person]);
+    if(!upload) throw new Refused(400,'stickerInvalid');
+   } else if(isOwnSticker(body.sticker)) sticker=body.sticker;
+   else throw new Refused(400,'stickerInvalid');
+   const [{count}]=await db.query('select count(*)::int as count from plan_board.card_stickers where card_id=$1',[card.id]);
+   if(count>=largestStickers) throw new Refused(409,'tooManyStickers');
+   const [made]=await db.query(`with s as (insert into plan_board.card_stickers(company_id,board_id,card_id,sticker,upload,x,y,rotate,placed_by)
+    values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *) select ${stickerColumns} from s`,[by.company,card.board,card.id,sticker,upload?.id??null,place.x,place.y,place.rotate,by.person]);
+   await recordActivity(db,by,{...aboutCard(card),kind:'card.sticker_placed',after:{sticker:made}});
+   return {...await cardRead(db,card.id),sticker:made.id};
+  }),
+  /** A placed sticker moved or turned on its card's front. @param {Asker} by @param {string} id @param {Record<string,unknown>} body */
+  moveSticker:(by,id,body)=>inCompany(by.company,async db=>{
+   const {card,sticker}=await lockedSticker(db,by,id);
+   if(body.x===undefined&&body.y===undefined&&body.rotate===undefined) throw new Refused(400,'placeInvalid');
+   const place=stickerPlace(body,sticker);
+   if(place.x!==sticker.x||place.y!==sticker.y||place.rotate!==sticker.rotate) {
+    await db.query('update plan_board.card_stickers set x=$2,y=$3,rotate=$4 where id=$1',[sticker.id,place.x,place.y,place.rotate]);
+    await recordActivity(db,by,{...aboutCard(card),kind:'card.sticker_moved',before:{sticker:sticker.id,x:sticker.x,y:sticker.y,rotate:sticker.rotate},
+     after:{sticker:sticker.id,...place}});
+   }
+   return cardRead(db,card.id);
+  }),
+  /** A placed sticker taken off its card's front. @param {Asker} by @param {string} id */
+  removeSticker:(by,id)=>inCompany(by.company,async db=>{
+   const {card,sticker}=await lockedSticker(db,by,id);
+   await db.query('delete from plan_board.card_stickers where id=$1',[sticker.id]);
+   await recordActivity(db,by,{...aboutCard(card),kind:'card.sticker_removed',before:{sticker:sticker.id}});
+   return cardRead(db,card.id);
+  }),
+
   /** A new label of a board: one of the thirty colours and a name, which may be empty. @param {Asker} by @param {string} boardId @param {{name?:unknown,colour?:unknown}} body */
   makeLabel:(by,boardId,body)=>inCompany(by.company,async db=>{
    const board=await lockedBoard(db,by,boardId);
@@ -1184,6 +1442,10 @@ export function boardStore(url) {
      // The cutoff stays in Postgres, to the microsecond: a JavaScript Date would round it to the millisecond.
      const gone=await client.query(`delete from plan_board.boards b using public.addon_erasures e
       where e.id=$1 and b.company_id=e.company_id and b.made_at<=e.requested_at`,[row.id]);
+     // The stickers people uploaded before the request go too (#1375); their files, as every file of the Company stored
+     // before it, are deleted from storage by gtmworks's worker (lib/plan-board-files.mjs).
+     await client.query(`delete from plan_board.sticker_uploads s using public.addon_erasures e
+      where e.id=$1 and s.company_id=e.company_id and s.created_at<=e.requested_at`,[row.id]);
      // The people's own choices made before the request go with them, by the same cutoff (#1372); one set after it stays.
      await client.query(`delete from plan_board.person_settings s using public.addon_erasures e
       where e.id=$1 and s.company_id=e.company_id and s.set_at<=e.requested_at`,[row.id]);

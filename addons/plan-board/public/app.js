@@ -35,9 +35,12 @@
   const later = tries => tries === 0 ? 200 : Math.min(1000 * 2 ** (tries - 1), 15000);
 
   /** The Add-on's API, under the gate's address (the page's base). */
-  async function api(method, path, body) {
+  async function api(method, path, body, headers = {}) {
+    // A file (#1375) is sent as it is, its name and type in the headers given; anything else as JSON.
+    const raw = body instanceof Blob;
     const answer = await fetch(new URL(`api/${path}`, document.baseURI), {
-      method, headers: method === 'GET' ? {} : { ...(body ? { 'Content-Type': 'application/json' } : {}), 'X-Plan-Board-Page': pageId }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin',
+      method, headers: method === 'GET' ? {} : { ...(body && !raw ? { 'Content-Type': 'application/json' } : {}), 'X-Plan-Board-Page': pageId, ...headers },
+      body: raw ? body : body ? JSON.stringify(body) : undefined, credentials: 'same-origin',
     });
     const read = await answer.json().catch(() => ({}));
     if (!answer.ok) throw Object.assign(new Error(read.error || String(answer.status)), { status: answer.status, reason: read.error });
@@ -58,7 +61,7 @@
   /** The position between two neighbours' positions (either may be missing). */
   const between = (before, after) => before !== undefined && after !== undefined ? (before + after) / 2
     : before !== undefined ? before + step : after !== undefined ? after / 2 : origin;
-  const failedWith = error => t(error?.reason === 'nameTooLong' ? 'nameTooLong' : error?.reason === 'nameMissing' ? 'nameMissing' : 'saveFailed');
+  const failedWith = error => t(['nameTooLong', 'nameMissing', 'linkInvalid', 'notImage', 'tooManyStickers', 'erasing'].includes(error?.reason) ? error.reason : 'saveFailed');
 
   // ---------- one board ----------
   const boardPage = document.getElementById('board');
@@ -147,12 +150,12 @@
     let ownOnItsWay = 0;
     /** The lists whose move is still waiting, and how many of their moves wait. */
     const moving = new Map();
-    const write = (method, path, body) => {
+    const write = (method, path, body, headers) => {
       waiting++;
       writesMade++;
       const run = writes.then(async () => {
         try {
-          const made = await api(method, typeof path === 'function' ? path() : path, typeof body === 'function' ? body() : body);
+          const made = await api(method, typeof path === 'function' ? path() : path, typeof body === 'function' ? body() : body, headers);
           ownOnItsWay++;
           if (made?.spreadOut) placed(made.spreadOut);
           return made;
@@ -262,7 +265,7 @@
           // A copy of a card (#1380) has its dates, members and labels (#1372).
           const source = after.copiedFrom ? cardOf(after.copiedFrom)?.card : null;
           if (after.copiedFrom && !source) return false;
-          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null,
+          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null, attachments: [], cover: null, stickers: [],
             ...(source && { start: source.start, due: source.due, complete: source.complete, repeat: source.repeat, reminder: source.reminder }),
             members: [...(source?.members ?? [])], labels: [...(source?.labels ?? [])], id: entry.card, list: list.id, name: after.name, position: after.position });
           break;
@@ -298,6 +301,46 @@
         }
         case 'card.completed': { const found = cardOf(entry.card); if (!found) return false; found.card.complete = after.complete; break; }
         case 'card.repeated': { const found = cardOf(entry.card); if (!found) return false; Object.assign(found.card, { start: after.start, due: after.due, complete: false }); break; }
+        // A card's attachments, its cover and its stickers (#1375).
+        case 'card.attachment_added': {
+          const found = cardOf(entry.card);
+          if (!found) return false;
+          if (!found.card.attachments.some(one => one.id === after.attachment.id)) found.card.attachments.unshift(after.attachment);
+          break;
+        }
+        case 'card.attachment_renamed': {
+          const attachment = cardOf(entry.card)?.card.attachments.find(one => one.id === after.attachment);
+          if (!attachment) return false;
+          attachment.name = after.name;
+          break;
+        }
+        case 'card.attachment_deleted': {
+          const found = cardOf(entry.card);
+          if (!found) return false;
+          found.card.attachments = found.card.attachments.filter(one => one.id !== entry.before.attachment);
+          if (found.card.cover?.attachment === entry.before.attachment) found.card.cover = null;
+          if (viewing?.attachment === entry.before.attachment) viewing = null;
+          break;
+        }
+        case 'card.cover_changed': { const found = cardOf(entry.card); if (!found) return false; found.card.cover = after.cover ?? null; break; }
+        case 'card.sticker_placed': {
+          const found = cardOf(entry.card);
+          if (!found) return false;
+          if (!found.card.stickers.some(one => one.id === after.sticker.id)) found.card.stickers.push(after.sticker);
+          break;
+        }
+        case 'card.sticker_moved': {
+          const sticker = cardOf(entry.card)?.card.stickers.find(one => one.id === after.sticker);
+          if (!sticker) return false;
+          Object.assign(sticker, { x: after.x, y: after.y, rotate: after.rotate });
+          break;
+        }
+        case 'card.sticker_removed': {
+          const found = cardOf(entry.card);
+          if (!found) return false;
+          found.card.stickers = found.card.stickers.filter(one => one.id !== entry.before.sticker);
+          break;
+        }
         case 'label.created':
           if (!board.labels.some(label => label.id === after.label)) board.labels.push({ id: after.label, name: after.name, colour: after.colour });
           break;
@@ -430,10 +473,7 @@
       const cards = el('ol', { class: 'cards', 'data-cards': list.id, 'aria-label': t('cardsIn', list.name) });
       if (composer?.list === list.id && composer.after === null) cards.append(drawComposer(list));
       for (const card of list.cards) {
-        // A card front opens the card at its own address on a press, or Enter once it has focus (#1372).
-        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
-          onclick: () => { if (!dragged) openCard(card.id); },
-          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } }));
+        cards.append(drawFront(card));
         if (composer?.list === list.id && composer.after === card.id) cards.append(drawComposer(list));
       }
       item.append(cards);
@@ -442,6 +482,91 @@
       if (canChange) head.addEventListener('pointerdown', event => startDrag(event, item, 'list'));
       if (canChange) for (const card of cards.querySelectorAll('.card')) card.addEventListener('pointerdown', event => startDrag(event, card, 'card'));
       return item;
+    }
+
+    /**
+     * A card front (#1372, #1375): its cover, half (a band above its name) or full (the whole front, its name over it), its
+     * name, its attachments badge, and the stickers placed on it. It opens the card at its own address on a press, or
+     * Enter once it has focus. A Member drags a sticker on it to move it.
+     */
+    function drawFront(card) {
+      const cover = coverOf(card);
+      const front = el('li', { class: `card${cover ? ` has-cover cover-${card.cover.size}` : ''}`, 'data-card': card.id, dir: 'auto', tabindex: '0',
+        'aria-label': t('openCard', card.name), 'data-cover-colour': card.cover?.colour ?? undefined,
+        onclick: () => { if (!dragged) openCard(card.id); },
+        onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } },
+      cover && el('span', { class: 'card-cover', 'aria-hidden': 'true' }, cover.image ? el('img', { src: cover.image, alt: '', draggable: 'false' }) : null),
+      el('span', { class: 'card-name', text: card.name }));
+      const count = card.attachments?.length ?? 0;
+      if (count) front.append(el('span', { class: 'badges' }, el('span', { class: 'badge-attachments', role: 'img', 'aria-label': t('attachmentsBadge', count), title: t('attachmentsBadge', count) },
+        clip(), el('span', { 'aria-hidden': 'true', text: String(count) }))));
+      if (card.stickers?.length) {
+        front.append(el('span', { class: 'stickers', 'aria-hidden': 'true' }, card.stickers.map(sticker => {
+          const image = el('img', { class: 'sticker', src: stickerImage(sticker), alt: '', draggable: 'false', 'data-sticker': sticker.id,
+            style: `left: ${sticker.x}%; top: ${sticker.y}%; transform: translate(-50%, -50%) rotate(${sticker.rotate}deg)` });
+          if (canChange) image.addEventListener('pointerdown', event => moveSticker(event, card, sticker, front, image));
+          return image;
+        })));
+      }
+      return front;
+    }
+    /** A paperclip, drawn for gtmworks. */
+    function clip() {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14'); svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M10.5 4.5 5.2 9.8a1.5 1.5 0 0 0 2.1 2.1l5.6-5.6a3 3 0 0 0-4.2-4.2L3.1 7.7a4.5 4.5 0 0 0 6.4 6.4l4-4');
+      path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', '1.5'); path.setAttribute('stroke-linecap', 'round');
+      svg.append(path);
+      return svg;
+    }
+    /** A file's address, behind the gate: shown in place, or saved. */
+    const fileAddress = (file, save = false) => `api/files/${file}${save ? '?download' : ''}`;
+    /** A sticker's image: gtmworks's own by its name, or one a person uploaded. */
+    const stickerImage = sticker => sticker.file ? fileAddress(sticker.file) : `stickers/${sticker.sticker}.svg`;
+    /** A card's cover: its image's address, or its colour alone; null when it has none. */
+    function coverOf(card) {
+      if (!card.cover) return null;
+      if (card.cover.colour) return { colour: card.cover.colour, image: null };
+      const attachment = card.attachments?.find(one => one.id === card.cover.attachment);
+      return attachment?.file ? { colour: null, image: fileAddress(attachment.file) } : null;
+    }
+    /**
+     * A sticker moved on a card front (#1375): carried under the pointer, and saved where it is let go, in hundredths of
+     * the front across from its left edge and down. A sticker is stuck on the front as on a picture, so it stands where it
+     * was put for everyone, whichever way their page or the card's name reads.
+     */
+    function moveSticker(event, card, sticker, front, image) {
+      if (event.button !== 0 || sticker.id.startsWith('pending-')) return;
+      event.stopPropagation();
+      event.preventDefault();
+      const box = front.getBoundingClientRect();
+      const startX = event.clientX, startY = event.clientY;
+      let moved = false, x = sticker.x, y = sticker.y;
+      dragging = true;
+      image.setPointerCapture?.(event.pointerId);
+      const follow = move => {
+        if (!moved && Math.hypot(move.clientX - startX, move.clientY - startY) < 3) return;
+        moved = true;
+        x = Math.round(Math.min(100, Math.max(0, (move.clientX - box.left) / box.width * 100)) * 10) / 10;
+        y = Math.round(Math.min(100, Math.max(0, (move.clientY - box.top) / box.height * 100)) * 10) / 10;
+        image.style.left = `${x}%`;
+        image.style.top = `${y}%`;
+      };
+      const end = () => {
+        image.removeEventListener('pointermove', follow);
+        dragging = false;
+        if (moved) {
+          dragged = true;
+          setTimeout(() => { dragged = false; });
+          Object.assign(sticker, { x, y });
+          saveCard(card, '', 'PATCH', { x, y }, { draw: false, path: () => `stickers/${sticker.id}` });
+        }
+        queueMicrotask(idle);
+      };
+      image.addEventListener('pointermove', follow);
+      image.addEventListener('pointerup', end, { once: true });
+      image.addEventListener('pointercancel', end, { once: true });
     }
 
     /** A card that takes a list past its card limit says so, besides the list's own mark (#1380). */
@@ -696,7 +821,7 @@
         const index = at === 'end' ? list.cards.length : at === null ? 0 : list.cards.findIndex(card => card.id === at) + 1;
         const previous = list.cards[index - 1], next = list.cards[index];
         // A card has the whole shape of one the board reads (#1372), so it opens and is joined before a reload.
-        const card = { id: `pending-${++pending}`, list: list.id, name, start: null, due: null, complete: false, repeat: null, reminder: null, members: [], labels: [] };
+        const card = { id: `pending-${++pending}`, list: list.id, name, start: null, due: null, complete: false, repeat: null, reminder: null, members: [], labels: [], attachments: [], cover: null, stickers: [] };
         list.cards.splice(index, 0, card);
         warnPast(list);
         if (at !== 'end') composer.after = card.id;
@@ -816,6 +941,13 @@
 
     /** The open card: its id, the popover open in it, and what the popovers hold while they are open. */
     let opened = null, popover = null, editing = null, search = '', windowKept = null;
+    // The attachment shown in the viewer (#1375), the files of each card being sent, and whether files are dragged over.
+    let viewing = null, droppingOver = false;
+    const uploading = new Map();
+    const ownStickers = JSON.parse(document.getElementById('stickers')?.textContent || '[]');
+    const stickerWords = name => t(`sticker${name[0].toUpperCase()}${name.slice(1)}`);
+    /** The person's own uploaded stickers, read when the Stickers popover first opens. */
+    let myStickers = null;
     let colourBlind = boardPage.classList.contains('colour-blind');
     const cardOf = id => { for (const list of board?.lists ?? []) { const card = list.cards.find(one => one.id === id); if (card) return { card, list }; } return null; };
     const address = (path, replace = false) => {
@@ -827,7 +959,7 @@
     function openCard(id, { push = true, replace = false } = {}) {
       if (!cardOf(id) || id.startsWith('pending-')) return;
       if (!opened) windowKept = document.activeElement;
-      opened = id; popover = null; editing = null; search = '';
+      opened = id; popover = null; editing = null; search = ''; viewing = null;
       if (push) address(`c/${id}`, replace);
       drawCard();
       cardWindow.querySelector('.card-window').focus();
@@ -835,7 +967,7 @@
     function closeCard(push = true) {
       if (!opened) return;
       const was = opened;
-      opened = null; popover = null; editing = null;
+      opened = null; popover = null; editing = null; viewing = null;
       if (push) address(`b/${boardId}`);
       drawCard();
       const front = canvas.querySelector(`[data-card="${was}"]`);
@@ -863,16 +995,30 @@
       if (popover === 'dates' ? datesShown !== datesOf(cardOf(opened)?.card) : popover !== 'move' && !editing) drawCard();
     };
     /** @param path the path after the card's, or a function giving it when the write's turn comes */
-    function saveCard(card, path, method, body, { draw: now = true } = {}) {
+    /**
+     * `path` is after the card's own; with `at`, a whole path of its own (an attachment's or a sticker's, which answer the
+     * card all the same). `headers` go with a file sent as it is.
+     */
+    function saveCard(card, path, method, body, { draw: now = true, path: at, headers } = {}) {
       if (now) drawCard();
       changing.set(card, (changing.get(card) ?? 0) + 1);
-      return write(method, () => `cards/${card.id}${typeof path === 'function' ? path() : path}`, body).then(made => {
+      return write(method, () => at ? at() : `cards/${card.id}${typeof path === 'function' ? path() : path}`, body, headers).then(made => {
         const left = changing.get(card) - 1;
         if (left) changing.set(card, left); else changing.delete(card);
-        if (!made || left) return;
-        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels']) card[field] = made[field];
+        if (!made || left) { if (!made) redrawFront(card); return made; }
+        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels', 'attachments', 'cover', 'stickers']) card[field] = made[field];
+        redrawFront(card);
         redraw();
+        return made;
       });
+    }
+    /** A card front drawn again in its place, as its card now is (its cover, badge and stickers). */
+    function redrawFront(card) {
+      const was = canvas.querySelector(`[data-card="${card.id}"]`);
+      if (!was || dragging) return;
+      const front = drawFront(card);
+      if (canChange) front.addEventListener('pointerdown', event => startDrag(event, front, 'card'));
+      was.replaceWith(front);
     }
     function toggleMember(card, person) {
       const on = card.members.includes(person);
@@ -925,16 +1071,46 @@
           canChange && el('li', {}, el('button', { type: 'button', class: 'chip add', 'data-focus': 'labels', 'aria-label': t('addLabels'), text: '+', onclick: () => openPopover('labels') }))),
         !canChange && colourBlindSwitch());
       const dates = el('section', { class: 'card-field', 'aria-labelledby': 'card-dates' }, el('h3', { id: 'card-dates', text: t('dates') }), drawDates(card));
+      const cover = coverOf(card);
+      const coverBand = cover && el('div', { class: `card-window-cover${cover.image ? ' image' : ''}`, 'data-cover-colour': cover.colour ?? undefined },
+        cover.image ? el('img', { src: cover.image, alt: '' }) : null,
+        canChange ? el('button', { type: 'button', class: 'cover-button', 'data-focus': 'cover', 'aria-haspopup': 'dialog', text: t('cover'), onclick: () => openPopover('cover') }) : null);
 
       const actions = canChange && el('div', { class: 'card-actions', role: 'group', 'aria-label': t('addToCard') },
         el('button', { type: 'button', 'data-focus': 'join', text: card.members.includes(myself) ? t('leave') : t('join'), onclick: () => toggleMember(card, myself) }),
         el('button', { type: 'button', 'data-focus': 'members-action', 'aria-haspopup': 'dialog', text: t('members'), onclick: () => openPopover('members') }),
         el('button', { type: 'button', 'data-focus': 'labels-action', 'aria-haspopup': 'dialog', text: t('labels'), onclick: () => openPopover('labels') }),
-        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }));
+        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }),
+        el('button', { type: 'button', 'data-focus': 'attach-action', 'aria-haspopup': 'dialog', text: t('attachmentAction'), onclick: () => openPopover('attach') }),
+        el('button', { type: 'button', 'data-focus': 'cover-action', 'aria-haspopup': 'dialog', text: t('cover'), onclick: () => openPopover('cover') }),
+        el('button', { type: 'button', 'data-focus': 'stickers-action', 'aria-haspopup': 'dialog', text: t('stickers'), onclick: () => { readMyStickers(); openPopover('stickers'); } }));
 
       const box = el('section', { class: 'card-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'card-title', tabindex: '-1', 'data-open-card': card.id,
         onkeydown: event => cardKeys(event, card, list) },
-        head, title, el('div', { class: 'card-fields' }, members, labels, dates), actions, popover && drawPopover(card, list));
+        coverBand, head, title, el('div', { class: 'card-fields' }, members, labels, dates), drawAttachments(card), actions, popover && drawPopover(card, list),
+        viewing && drawViewer(card), droppingOver && canChange ? el('div', { class: 'drop-here', text: t('dropFiles') }) : null);
+      if (canChange) {
+        // Files dragged onto the open card are attached to it, and so is a file pasted while it is open (#1375).
+        box.addEventListener('dragover', event => {
+          if (![...(event.dataTransfer?.types ?? [])].includes('Files')) return;
+          event.preventDefault();
+          if (!droppingOver) { droppingOver = true; drawCard(); }
+        });
+        box.addEventListener('dragleave', event => { if (droppingOver && !box.contains(event.relatedTarget)) { droppingOver = false; drawCard(); } });
+        box.addEventListener('drop', event => {
+          if (!event.dataTransfer?.files?.length) return;
+          event.preventDefault();
+          droppingOver = false;
+          for (const file of event.dataTransfer.files) upload(card, file);
+          drawCard();
+        });
+        box.addEventListener('paste', event => {
+          const pasted = [...(event.clipboardData?.files ?? [])];
+          if (!pasted.length) return;
+          event.preventDefault();
+          for (const file of pasted) upload(card, file);
+        });
+      }
       cardWindow.replaceChildren(box);
       cardWindow.hidden = false;
       boardInert(true);
@@ -971,7 +1147,7 @@
         if (keep && name && name !== card.name) {
           card.name = name;
           const front = canvas.querySelector(`[data-card="${card.id}"]`);
-          if (front) { front.textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
+          if (front) { front.querySelector('.card-name').textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
           // Saved without drawing the card again now: the control the person pressed to leave the title still gets the press.
           saveCard(card, '', 'PATCH', { name }, { draw: false });
         } else text.value = card.name;
@@ -1076,6 +1252,10 @@
             editing.id ? el('button', { type: 'button', class: 'danger', text: t('deleteLabel'), onclick: remove }) : null));
       }
       if (popover === 'dates') return drawDatesPopover(card, close);
+      if (popover === 'attach') return drawAttachPopover(card, shell);
+      if (popover === 'cover') return drawCoverPopover(card, shell);
+      if (popover === 'stickers') return drawStickersPopover(card, shell);
+      if (popover === 'attachment' && editing) return drawAttachmentPopover(card, shell, close);
       if (popover === 'move') {
         const choice = el('select', { 'aria-label': t('list') }, board.lists.map(one => el('option', { value: one.id, selected: one.id === list.id, text: one.name })));
         const place = el('select', { 'aria-label': t('position') });
@@ -1110,6 +1290,271 @@
           el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('move'), onclick: move })));
       }
       return null;
+    }
+
+    // ---------- a Plan card's attachments, cover and stickers (#1375) ----------
+    // A Member attaches files by choosing, dragging or pasting them, and links with display text and a preview; images and
+    // PDFs open in the viewer in place, any other file is saved; an attachment is renamed, deleted or made the cover. A
+    // cover is an image attachment, an uploaded image (attached first) or a colour, half or full size. Stickers, gtmworks's
+    // own or the person's uploads, are placed on the card's front, moved there by dragging and turned from here.
+    const largestFile = 10 * 1024 * 1024;
+    const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+    const isImage = attachment => imageTypes.includes(attachment.type);
+    const inViewer = attachment => attachment.file && (isImage(attachment) || attachment.type === 'application/pdf');
+    const hostOf = url => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
+    const sizeWords = bytes => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    /** A file sent to the card: attached, or with `cover` made its cover. Refused at once when it is too large or, for a cover or a sticker, no image. */
+    function upload(card, file, { cover = false } = {}) {
+      if (file.size > largestFile) { say(t('fileTooLarge', file.name)); return; }
+      if (cover && !imageTypes.includes(file.type)) { say(t('notImage')); return; }
+      const sending = uploading.get(card.id) ?? [];
+      const one = { name: file.name || 'file' };
+      uploading.set(card.id, [...sending, one]);
+      say(t('uploading', one.name));
+      drawCard();
+      saveCard(card, `/attachments${cover ? '?cover=true' : ''}`, 'POST', file, { draw: false,
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-Plan-Board-Upload': encodeURIComponent(one.name) } })
+        .then(made => {
+          uploading.set(card.id, (uploading.get(card.id) ?? []).filter(other => other !== one));
+          say(made ? '' : t('uploadFailed', one.name));
+          drawCard();
+        });
+    }
+    /** A file picker that sends what is chosen. */
+    function picker(label, focus, chosen, accept) {
+      const input = el('input', { type: 'file', class: 'visually-hidden', tabindex: '-1', 'aria-hidden': 'true', accept, multiple: accept ? undefined : true,
+        onchange: () => { const files = [...input.files]; input.value = ''; chosen(files); } });
+      return el('span', { class: 'picker' }, input, el('button', { type: 'button', class: 'wide', 'data-focus': focus, text: label, onclick: () => input.click() }));
+    }
+
+    function drawAttachments(card) {
+      const sending = uploading.get(card.id) ?? [];
+      if (!card.attachments.length && !sending.length) return null;
+      const rows = card.attachments.map(attachment => {
+        const thumb = attachment.url
+          ? el('span', { class: 'thumb link', 'aria-hidden': 'true', text: hostOf(attachment.url).slice(0, 1).toUpperCase() })
+          : isImage(attachment) ? el('span', { class: 'thumb' }, el('img', { src: fileAddress(attachment.file), alt: '', loading: 'lazy' }))
+            : el('span', { class: 'thumb file', 'aria-hidden': 'true', text: (attachment.name.split('.').pop() ?? '').slice(0, 4).toUpperCase() || 'FILE' });
+        const name = attachment.url
+          ? el('a', { href: attachment.url, target: '_blank', rel: 'noopener noreferrer', dir: 'auto', class: 'attachment-name', 'aria-label': t('visitLink', attachment.name), text: attachment.name })
+          : inViewer(attachment)
+            ? el('button', { type: 'button', class: 'attachment-name', dir: 'auto', 'data-focus': `open-${attachment.id}`, 'aria-label': t('openAttachment', attachment.name), text: attachment.name,
+              onclick: () => { viewing = { attachment: attachment.id }; popover = null; drawCard(); cardWindow.querySelector('.viewer')?.focus(); } })
+            : el('a', { href: fileAddress(attachment.file, true), download: attachment.name, dir: 'auto', class: 'attachment-name', 'aria-label': t('downloadAttachment', attachment.name), text: attachment.name });
+        const isCover = card.cover?.attachment === attachment.id;
+        const meta = [attachment.url ? hostOf(attachment.url) : sizeWords(attachment.size), t('attachedOn', when(attachment.at))].join(' · ');
+        return el('li', { class: 'attachment', 'data-attachment': attachment.id }, thumb,
+          el('div', { class: 'attachment-text' }, name, el('p', { class: 'muted', text: meta }), isCover ? el('span', { class: 'badge', text: t('cover') }) : null),
+          el('div', { class: 'attachment-acts' },
+            attachment.file ? el('a', { class: 'act', href: fileAddress(attachment.file, true), download: attachment.name, 'aria-label': t('downloadAttachment', attachment.name), text: t('download') }) : null,
+            canChange && isImage(attachment) ? el('button', { type: 'button', class: 'act', 'data-focus': `cover-${attachment.id}`, text: isCover ? t('removeCover') : t('makeCover'),
+              onclick: () => isCover ? setCover(card, null) : setCover(card, { attachment: attachment.id }) }) : null,
+            canChange ? el('button', { type: 'button', class: 'act', 'data-focus': `edit-${attachment.id}`, 'aria-label': t('editAttachment', attachment.name), text: '✎',
+              onclick: () => { popover = 'attachment'; editing = { id: attachment.id, name: attachment.name, deleting: false }; drawCard(); cardWindow.querySelector('.popover input')?.focus(); } }) : null,
+            canChange ? el('button', { type: 'button', class: 'act danger', 'data-focus': `delete-${attachment.id}`, 'aria-label': t('deleteAttachment', attachment.name), text: '×',
+              onclick: () => { popover = 'attachment'; editing = { id: attachment.id, name: attachment.name, deleting: true }; drawCard(); cardWindow.querySelector('.popover .danger')?.focus(); } }) : null));
+      });
+      return el('section', { class: 'card-attachments', 'aria-labelledby': 'card-attachments' },
+        el('div', { class: 'section-head' }, el('h3', { id: 'card-attachments', text: t('attachments') }),
+          canChange ? el('button', { type: 'button', 'data-focus': 'attach', 'aria-haspopup': 'dialog', text: t('attachTitle'), onclick: () => openPopover('attach') }) : null),
+        el('ul', { class: 'attachments' }, rows, sending.map(one => el('li', { class: 'attachment sending', 'aria-busy': 'true' },
+          el('span', { class: 'thumb file', 'aria-hidden': 'true', text: '…' }), el('p', { dir: 'auto', text: t('uploading', one.name) })))));
+    }
+
+    /** The viewer: an image or a PDF of the card, in place, with the ones before and after it. */
+    function drawViewer(card) {
+      const shown = card.attachments.filter(inViewer);
+      const at = shown.findIndex(one => one.id === viewing.attachment);
+      if (at < 0) { viewing = null; return null; }
+      const attachment = shown[at];
+      const close = () => { viewing = null; drawCard(); (cardWindow.querySelector(`[data-focus="open-${attachment.id}"]`) ?? cardWindow.querySelector('.card-window')).focus(); };
+      return el('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': attachment.name, tabindex: '-1' },
+        el('div', { class: 'viewer-head' }, el('h3', { dir: 'auto', text: attachment.name }),
+          el('span', { class: 'muted', text: t('viewerOf', String(at + 1), String(shown.length)) }),
+          el('a', { class: 'act', href: fileAddress(attachment.file, true), download: attachment.name, text: t('download') }),
+          el('button', { type: 'button', class: 'close', 'aria-label': t('close'), text: '×', onclick: close })),
+        el('div', { class: 'viewer-body' }, isImage(attachment)
+          ? el('img', { src: fileAddress(attachment.file), alt: attachment.name })
+          : el('iframe', { src: fileAddress(attachment.file), title: attachment.name })),
+        shown.length > 1 ? el('div', { class: 'viewer-steps' },
+          el('button', { type: 'button', text: t('previous'), onclick: () => stepViewer(card, -1) }),
+          el('button', { type: 'button', text: t('next'), onclick: () => stepViewer(card, 1) })) : null);
+    }
+    function stepViewer(card, step) {
+      const shown = card.attachments.filter(inViewer);
+      const at = shown.findIndex(one => one.id === viewing?.attachment);
+      if (at < 0 || shown.length < 2) return;
+      viewing = { attachment: shown[(at + step + shown.length) % shown.length].id };
+      drawCard();
+      cardWindow.querySelector('.viewer')?.focus();
+    }
+
+    function drawAttachPopover(card, shell) {
+      const address = el('input', { type: 'url', dir: 'ltr', placeholder: 'https://', 'aria-label': t('linkAddress') });
+      const text = el('input', { type: 'text', dir: 'auto', maxlength: '256', 'aria-label': t('linkText') });
+      const preview = el('div', { class: 'link-preview', 'aria-live': 'polite' });
+      const error = el('p', { class: 'error', role: 'alert' });
+      const show = () => {
+        const typed = address.value.trim();
+        let url = null;
+        try { const read = new URL(typed); if (read.protocol === 'http:' || read.protocol === 'https:') url = read; } catch {}
+        preview.replaceChildren(...(url ? [el('span', { class: 'field-name', text: t('linkPreview') }),
+          el('div', { class: 'attachment' }, el('span', { class: 'thumb link', 'aria-hidden': 'true', text: url.hostname.replace(/^www\./, '').slice(0, 1).toUpperCase() }),
+            el('div', { class: 'attachment-text' }, el('p', { class: 'attachment-name', dir: 'auto', text: text.value.trim() || url.href }), el('p', { class: 'muted', dir: 'ltr', text: url.hostname.replace(/^www\./, '') })))] : []));
+      };
+      address.addEventListener('input', show);
+      text.addEventListener('input', show);
+      const insert = () => {
+        const typed = address.value.trim();
+        try { const read = new URL(typed); if (read.protocol !== 'http:' && read.protocol !== 'https:') throw new Error(); }
+        catch { error.textContent = t('linkInvalid'); address.focus(); return; }
+        popover = null;
+        saveCard(card, '/attachments', 'POST', { url: typed, name: text.value.trim() }).then(made => { if (!made) say(t('linkInvalid')); });
+        cardWindow.querySelector('[data-focus="attach-action"]')?.focus();
+      };
+      for (const field of [address, text]) field.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); insert(); } });
+      return shell(t('attachTitle'),
+        picker(t('chooseFile'), 'choose-file', files => { popover = null; for (const file of files) upload(card, file); }),
+        el('p', { class: 'hint', text: t('dropHint') }),
+        el('label', { class: 'field' }, t('linkAddress'), address),
+        el('label', { class: 'field' }, t('linkText'), text),
+        preview, error,
+        el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('insert'), onclick: insert })));
+    }
+
+    /** An attachment renamed, or deleted once the person confirms. */
+    function drawAttachmentPopover(card, shell, close) {
+      const attachment = card.attachments.find(one => one.id === editing.id);
+      if (!attachment) { editing = null; return null; }
+      if (editing.deleting) {
+        return shell(t('deleteAttachmentTitle'), el('p', { text: t('deleteAttachmentSaid') }),
+          el('div', { class: 'row' }, el('button', { type: 'button', class: 'danger', text: t('deleteButton'), onclick: () => {
+            card.attachments = card.attachments.filter(one => one !== attachment);
+            if (card.cover?.attachment === attachment.id) card.cover = null;
+            popover = null; editing = null;
+            saveCard(card, '', 'DELETE', undefined, { path: () => `attachments/${attachment.id}` });
+            redrawFront(card);
+            cardWindow.querySelector('.card-window')?.focus();
+          } }), el('button', { type: 'button', text: t('cancel'), onclick: close })));
+      }
+      const name = el('input', { type: 'text', value: editing.name, maxlength: '256', dir: 'auto', 'aria-label': t('attachmentName') });
+      name.addEventListener('input', () => { editing.name = name.value; });
+      const save = () => {
+        const said = name.value.replace(/\s+/g, ' ').trim();
+        if (!said) { say(t('nameMissing')); return; }
+        popover = null; editing = null;
+        if (said !== attachment.name) { attachment.name = said; saveCard(card, '', 'PATCH', { name: said }, { path: () => `attachments/${attachment.id}` }); }
+        else drawCard();
+        cardWindow.querySelector(`[data-focus="edit-${attachment.id}"]`)?.focus();
+      };
+      name.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); save(); } });
+      return shell(t('editAttachmentTitle'), el('label', { class: 'field' }, t('attachmentName'), name),
+        el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('save'), onclick: save }), el('button', { type: 'button', text: t('cancel'), onclick: close })));
+    }
+
+    /** The card's cover set (an image attachment, a colour, a size) or taken off, at once on the page. */
+    function setCover(card, cover) {
+      if (cover === null) { card.cover = null; saveCard(card, '/cover', 'DELETE'); }
+      else {
+        const size = cover.size ?? card.cover?.size ?? 'half';
+        card.cover = cover.size && !cover.attachment && !cover.colour ? { ...card.cover, size } : { attachment: cover.attachment ?? null, colour: cover.colour ?? null, size };
+        saveCard(card, '/cover', 'PUT', cover);
+      }
+      redrawFront(card);
+    }
+    const coverColours = ['green', 'amber', 'red', 'violet', 'blue', 'sky', 'teal', 'rose', 'indigo', 'slate'];
+    function drawCoverPopover(card, shell) {
+      const images = card.attachments.filter(isImage);
+      const sizes = el('div', { class: 'cover-sizes', role: 'radiogroup', 'aria-label': t('coverSize') }, ['half', 'full'].map(size => el('button', { type: 'button', role: 'radio',
+        class: `cover-size ${size}`, 'data-focus': `size-${size}`, 'aria-checked': String(card.cover?.size === size), disabled: !card.cover,
+        title: card.cover ? undefined : t('coverNeedsOne'), text: t(size === 'half' ? 'coverHalf' : 'coverFull'),
+        onclick: () => { setCover(card, { size }); cardWindow.querySelector(`[data-focus="size-${size}"]`)?.focus(); } })));
+      const swatches = el('div', { class: 'colours cover-colours', role: 'radiogroup', 'aria-label': t('coverColours') }, coverColours.map(colour => el('button', { type: 'button', role: 'radio',
+        class: 'swatch', 'data-colour': colour, 'data-focus': `colour-${colour}`, 'aria-checked': String(card.cover?.colour === colour), 'aria-label': t(`colour${colour[0].toUpperCase()}${colour.slice(1)}`),
+        title: t(`colour${colour[0].toUpperCase()}${colour.slice(1)}`), onclick: () => { setCover(card, { colour }); cardWindow.querySelector(`[data-focus="colour-${colour}"]`)?.focus(); } })));
+      const pictures = images.length ? el('div', { class: 'cover-images', role: 'radiogroup', 'aria-label': t('coverAttachments') }, images.map(image => el('button', { type: 'button', role: 'radio',
+        class: 'cover-image', 'data-focus': `image-${image.id}`, 'aria-checked': String(card.cover?.attachment === image.id), 'aria-label': image.name, title: image.name,
+        onclick: () => { setCover(card, { attachment: image.id }); cardWindow.querySelector(`[data-focus="image-${image.id}"]`)?.focus(); } }, el('img', { src: fileAddress(image.file), alt: '' })))) : null;
+      return shell(t('cover'),
+        el('p', { class: 'field-name', text: t('coverSize') }), sizes,
+        card.cover ? el('button', { type: 'button', class: 'wide', 'data-focus': 'remove-cover', text: t('removeCover'), onclick: () => { setCover(card, null); cardWindow.querySelector('.popover button')?.focus(); } }) : null,
+        el('p', { class: 'field-name', text: t('coverColours') }), swatches,
+        pictures && el('p', { class: 'field-name', text: t('coverAttachments') }), pictures,
+        picker(t('uploadCover'), 'upload-cover', files => { if (files[0]) upload(card, files[0], { cover: true }); }, imageTypes.join(',')));
+    }
+
+    /** The person's own uploaded stickers, read once, then kept as they upload and delete. */
+    function readMyStickers() {
+      if (myStickers !== null || !canChange) return;
+      myStickers = [];
+      api('GET', 'me/stickers').then(read => { myStickers = read; if (popover === 'stickers') drawCard(); }, () => { myStickers = null; });
+    }
+    function placeSticker(card, chosen) {
+      // Placed near the middle of the front, a little to one side and turned a little, as a hand would stick it.
+      const sticker = { id: `pending-${++pending}`, ...chosen, x: Math.round(30 + Math.random() * 40), y: Math.round(30 + Math.random() * 40), rotate: Math.round(Math.random() * 30 - 15) };
+      if (card.stickers.length >= 30) { say(t('tooManyStickers')); return; }
+      card.stickers.push(sticker);
+      redrawFront(card);
+      saveCard(card, '/stickers', 'POST', { ...(chosen.sticker ? { sticker: chosen.sticker } : { upload: chosen.upload }), x: sticker.x, y: sticker.y, rotate: sticker.rotate });
+    }
+    function turnSticker(card, sticker, by) {
+      if (sticker.id.startsWith('pending-')) return;
+      const rotate = ((sticker.rotate + by + 540) % 360) - 180;
+      sticker.rotate = rotate;
+      redrawFront(card);
+      saveCard(card, '', 'PATCH', { rotate }, { path: () => `stickers/${sticker.id}` });
+    }
+    function nudgeSticker(card, sticker, byX, byY) {
+      if (sticker.id.startsWith('pending-')) return;
+      const x = Math.min(100, Math.max(0, sticker.x + byX)), y = Math.min(100, Math.max(0, sticker.y + byY));
+      if (x === sticker.x && y === sticker.y) return;
+      Object.assign(sticker, { x, y });
+      redrawFront(card);
+      saveCard(card, '', 'PATCH', { x, y }, { path: () => `stickers/${sticker.id}` });
+    }
+    function drawStickersPopover(card, shell) {
+      const label = sticker => {
+        if (sticker.sticker) return stickerWords(sticker.sticker);
+        const mine = (myStickers ?? []).findIndex(one => one.file === sticker.file);
+        return mine >= 0 ? t('yourSticker', String(mine + 1)) : t('uploadedSticker');
+      };
+      const own = el('ul', { class: 'sticker-grid' }, ownStickers.map(name => el('li', {}, el('button', { type: 'button', class: 'sticker-pick', 'data-focus': `sticker-${name}`,
+        'aria-label': t('placeSticker', stickerWords(name)), title: stickerWords(name), onclick: () => placeSticker(card, { sticker: name, file: null }) }, el('img', { src: `stickers/${name}.svg`, alt: '' })))));
+      const mine = myStickers?.length ? el('ul', { class: 'sticker-grid' }, myStickers.map((upload, index) => el('li', { class: 'mine' },
+        el('button', { type: 'button', class: 'sticker-pick', 'data-focus': `mine-${upload.id}`, 'aria-label': t('placeSticker', t('yourSticker', String(index + 1))),
+          onclick: () => placeSticker(card, { upload: upload.id, sticker: null, file: upload.file }) }, el('img', { src: fileAddress(upload.file), alt: '' })),
+        el('button', { type: 'button', class: 'act danger', 'aria-label': t('deleteYourSticker', t('yourSticker', String(index + 1))), text: '×', onclick: () => {
+          myStickers = myStickers.filter(one => one !== upload);
+          for (const one of board.lists.flatMap(list => list.cards)) { const before = one.stickers.length; one.stickers = one.stickers.filter(placed => placed.file !== upload.file); if (one.stickers.length !== before) redrawFront(one); }
+          write('DELETE', `me/stickers/${upload.id}`);
+          drawCard();
+        } })))) : el('p', { class: 'hint', text: t('noOwnUploads') });
+      const placed = card.stickers.length ? el('ul', { class: 'placed' }, card.stickers.map(sticker => el('li', {},
+        el('img', { src: stickerImage(sticker), alt: '', style: `transform: rotate(${sticker.rotate}deg)` }), el('span', { text: label(sticker) }),
+        // Moved without dragging too: a step of 5 hundredths of the front each way.
+        ...[['moveLeft', -5, 0, '←'], ['moveRight', 5, 0, '→'], ['moveUp', 0, -5, '↑'], ['moveDown', 0, 5, '↓']].map(([words, x, y, arrow]) =>
+          el('button', { type: 'button', class: 'act', 'data-focus': `${words}-${sticker.id}`, 'aria-label': t(words, label(sticker)), text: arrow,
+            onclick: () => { nudgeSticker(card, sticker, x, y); drawCard(); cardWindow.querySelector(`[data-focus="${words}-${sticker.id}"]`)?.focus(); } })),
+        el('button', { type: 'button', class: 'act', 'data-focus': `left-${sticker.id}`, 'aria-label': t('turnLeft', label(sticker)), text: '↺', onclick: () => { turnSticker(card, sticker, -15); drawCard(); cardWindow.querySelector(`[data-focus="left-${sticker.id}"]`)?.focus(); } }),
+        el('button', { type: 'button', class: 'act', 'data-focus': `right-${sticker.id}`, 'aria-label': t('turnRight', label(sticker)), text: '↻', onclick: () => { turnSticker(card, sticker, 15); drawCard(); cardWindow.querySelector(`[data-focus="right-${sticker.id}"]`)?.focus(); } }),
+        el('button', { type: 'button', class: 'act danger', 'aria-label': t('takeOffSticker', label(sticker)), text: '×', onclick: () => {
+          card.stickers = card.stickers.filter(one => one !== sticker);
+          saveCard(card, '', 'DELETE', undefined, { path: () => `stickers/${sticker.id}` });
+          redrawFront(card);
+          cardWindow.querySelector('.popover button')?.focus();
+        } })))) : el('p', { class: 'hint', text: t('noStickersHere') });
+      return shell(t('stickers'),
+        el('h4', { text: t('onThisCard') }), placed, el('p', { class: 'hint', text: t('stickerHint') }),
+        el('h4', { text: t('ownStickers') }), own,
+        el('h4', { text: t('yourStickers') }), mine,
+        picker(t('uploadSticker'), 'upload-sticker', files => {
+          const file = files[0];
+          if (!file) return;
+          if (!imageTypes.includes(file.type)) { say(t('notImage')); return; }
+          if (file.size > largestFile) { say(t('fileTooLarge', file.name)); return; }
+          api('POST', 'me/stickers', file, { 'Content-Type': file.type, 'X-Plan-Board-Upload': encodeURIComponent(file.name) })
+            .then(made => { myStickers = [made, ...(myStickers ?? [])]; if (popover === 'stickers') drawCard(); }, error => say(failedWith(error)));
+        }, imageTypes.join(',')));
     }
 
     function drawDatesPopover(card, close) {
@@ -1185,7 +1630,13 @@
     function cardKeys(event, card, list) {
       if (event.key === 'Tab') return keepFocusIn(event);
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key === 'Escape') { event.preventDefault(); if (popover) { popover = null; editing = null; drawCard(); cardWindow.querySelector('.card-window').focus(); } else closeCard(); return; }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (viewing) { const was = viewing.attachment; viewing = null; drawCard(); (cardWindow.querySelector(`[data-focus="open-${was}"]`) ?? cardWindow.querySelector('.card-window')).focus(); }
+        else if (popover) { popover = null; editing = null; drawCard(); cardWindow.querySelector('.card-window').focus(); } else closeCard();
+        return;
+      }
+      if (viewing && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) { event.preventDefault(); stepViewer(card, (event.key === 'ArrowRight') !== rtl ? 1 : -1); return; }
       if (event.target.closest('input, textarea, select, .popover')) return;
       if (event.key === ' ' && canChange && event.target === event.currentTarget) { event.preventDefault(); toggleMember(card, myself); return; }
       const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1 }[event.key];

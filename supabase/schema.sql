@@ -8152,6 +8152,33 @@ end $$;
 ALTER FUNCTION public.pinned_run_note(conversation uuid, message_key uuid, c uuid, person uuid) OWNER TO postgres;
 
 --
+-- Name: plan_board_files_erased(bigint); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.plan_board_files_erased(erasure bigint) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+ update public.addon_erasures set files_erased_at=now() where id=erasure and addon='plan-board' and erased_at is not null and files_erased_at is null;
+$$;
+
+ALTER FUNCTION public.plan_board_files_erased(erasure bigint) OWNER TO postgres;
+
+--
+-- Name: plan_board_files_to_erase(); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.plan_board_files_to_erase() RETURNS TABLE(id bigint, company_id uuid, requested_at timestamp with time zone)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+ select e.id,e.company_id,e.requested_at from public.addon_erasures e
+ where e.addon='plan-board' and e.erased_at is not null and e.files_erased_at is null order by e.id;
+$$;
+
+ALTER FUNCTION public.plan_board_files_to_erase() OWNER TO postgres;
+
+--
 -- Name: plan_board_visited(text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -11794,6 +11821,7 @@ CREATE TABLE public.addon_erasures (
     requested_at timestamp with time zone DEFAULT now() NOT NULL,
     erased_at timestamp with time zone,
     boards integer,
+    files_erased_at timestamp with time zone,
     CONSTRAINT addon_erasures_addon_check CHECK ((addon = 'plan-board'::text)),
     CONSTRAINT addon_erasures_boards_check CHECK ((boards >= 0))
 );
@@ -20115,6 +20143,20 @@ GRANT ALL ON FUNCTION public.pin_run_tools(conversation uuid, message_key uuid, 
 REVOKE ALL ON FUNCTION public.pinned_run_note(conversation uuid, message_key uuid, c uuid, person uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION plan_board_files_erased(erasure bigint); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.plan_board_files_erased(erasure bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.plan_board_files_erased(erasure bigint) TO service_role;
+
+--
+-- Name: FUNCTION plan_board_files_to_erase(); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.plan_board_files_to_erase() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.plan_board_files_to_erase() TO service_role;
+
+--
 -- Name: FUNCTION plan_board_visited(s text); Type: ACL; Schema: public; Owner: postgres
 --
 
@@ -21884,3 +21926,4 @@ CREATE POLICY old_board_files_closed ON storage.objects AS RESTRICTIVE FOR SELEC
 CREATE POLICY old_board_files_closed_write ON storage.objects AS RESTRICTIVE FOR INSERT TO authenticated WITH CHECK (((bucket_id <> 'creatives'::text) OR ((storage.foldername(name))[2] IS NULL) OR ((storage.foldername(name))[2] = ANY (ARRAY['conversations'::text, 'channels'::text]))));
 -- Storage buckets
 -- bucket creatives: public f, file size limit none, types any
+-- bucket plan-board: public f, file size limit 10485760, types any

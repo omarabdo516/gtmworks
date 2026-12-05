@@ -14,10 +14,10 @@ The move onto Hermes is done when no table is `off` and no loop copies from the 
 | off | 45 |
 | Switched-off columns | 30 |
 
-| Loops | 9 |
+| Loops | 10 |
 |---|---|
 | pushes to the Engine | 2 |
-| checks and corrects | 3 |
+| checks and corrects | 4 |
 | serves the Activity log | 1 |
 | drives Runs | 1 |
 | copies from the Engine | 2 |
@@ -148,7 +148,7 @@ gtmworks's own code touches no switched-off table when an Agent is removed (#109
 | `stopped_runs` | A Run that Stop found still open, so its handing on does nothing when it closes; nothing reads it since the Handover went (#1031), switched off by #1059 (spec #1054). |  | `tests/removed-off.test.mjs` |
 | `work_projects` | The Projects page's projects, a name, a goal and a status, removed by #1034 (spec #1032): a project is the name on a Card, which the Engine keeps. |  | `tests/removed-off.test.mjs` |
 
-## Tables of the plan-board Add-on (15)
+## Tables of the plan-board Add-on (18)
 
 Made by the Add-on's own migrations in its own schema when its container starts (ADR 0045 item 2), so they are not in `supabase/schema.sql`.
 
@@ -169,8 +169,11 @@ Made by the Add-on's own migrations in its own schema when its container starts 
 | `members` | Who is on each Plan board and their role on it, Admin, Member or Observer (#1370): who may see and change a board, about people (ADR 0045). |
 | `invite_links` | A Plan board's invite link and the role it gives whoever joins by it (#1370): who may come onto a board. |
 | `join_requests` | Members of the Company who asked to be on a Plan board, until one of its Admins answers (#1370). |
+| `attachments` | The files and links people attach to a Plan card, with who attached each and when (#1375); a file's bytes are in the install's storage, under the Company. |
+| `sticker_uploads` | The stickers a person uploaded to place on Plan cards, theirs alone to place and delete (#1375); the image is in the install's storage, under the Company. |
+| `card_stickers` | The stickers people placed on a Plan card's front, where each stands and how it is turned, and who placed it (#1375). |
 
-## Worker loops (9)
+## Worker loops (10)
 
 | Loop | Kind | What it does | Why it copies |
 |---|---|---|---|
@@ -182,6 +185,7 @@ Made by the Add-on's own migrations in its own schema when its container starts 
 | Made Agents | copies from the Engine | Adds to the Company's list an Agent the main Agent made with the Engine's tool that no Conversation saw made, and writes each act of its team tools into the Activity log that the Conversation did not see (#885, #1134). | A written exception of ADR 0036 item 3 (#1100): an Agent needs its row in gtmworks for what is about people (its Look, who talks to it, who asked for it), and the pinned Engine tells nobody when its tool made one; the Activity log of an act the main Agent carried out is about a person, and the Engine's plugin keeps the act until gtmworks writes it. It goes when the Engine reports a made profile and tells gtmworks its acts. |
 | Provider accounts | copies from the Engine | Gives each Company's Engine its subscription accounts in the Owner's order, and copies each move the Engine made from one account to the next into the Activity log once (#621). | The Engine keeps only its last 100 moves and logs none of them for a person; a written exception of ADR 0036, it goes with the edits of item 7 once Hermes takes them. |
 | Held changes | serves the Activity log | Logs once a memory or Skill change whose log the app could not write (#370). |  |
+| Plan board files | checks and corrects | Deletes from the install's storage every Plan board file of a Company stored before its Plan board data was deleted, once the Add-on has erased its boards (#1375, #1367). |  |
 | Agent key waits | pushes to the Engine | Starts an Agent waiting for its Company's Provider keys once its profile has them (#660), the exception for Provider keys. It moves no Agent between profiles (#1058) and makes no profile: the make-Agent tool writes an Agent's own settings once, as it makes the profile (#1057). |  |
 
 ## Worker loops gone (1)

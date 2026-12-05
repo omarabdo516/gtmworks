@@ -3,10 +3,12 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { adminsAlone, cameThroughGate, uuid, visitor, visitorPath } from './contract.mjs';
+import { adminsAlone, cameThroughGate, fileHeaders, uploadHeader, uuid, visitor, visitorPath } from './contract.mjs';
 import { frameReader } from './frames.mjs';
 import { Refused } from './refused.mjs';
+import { viewable } from './files.mjs';
 import { colours } from './labels.mjs';
+import { ownStickers } from './stickers.mjs';
 
 // The Plan board Add-on (ADR 0045, spec #1365, #1366): a program of its own, built into its own image and run as its own
 // container on the install's network with no published port. People reach it only through gtmworks's web server, under
@@ -38,7 +40,9 @@ const escape=(/** @type {string} */ text)=>text.replace(/[&<>"']/g,mark=>`&#${ma
 
 // The Add-on's own files, read once: its script, its look and gtmworks's design values (scripts/plan-board-tokens.mjs).
 /** @type {Record<string,{type:string,body:Buffer}>} */
-const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8']]
+// gtmworks's own stickers, drawn for it (stickers.mjs, #1375), are among them.
+const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8'],
+ ...ownStickers.map(name=>[`/stickers/${name}.svg`,'image/svg+xml'])]
  .map(([path,type])=>[path,{type,body:readFileSync(join(here,'public',path.slice(1)))}]));
 
 const roleWords=/** @type {const} */({admin:'roleAdmin',member:'roleMember',observer:'roleObserver'});
@@ -61,6 +65,7 @@ function page(at,title,body,canChange=writes(at.role)) {
   +`<body data-plan-board-version="${escape(version)}" data-role="${escape(at.role)}" data-can-change="${canChange}">${body}`
   +`<script type="application/json" id="words">${said}</script>`
   +`<script type="application/json" id="colours">${JSON.stringify(colours)}</script>`
+  +`<script type="application/json" id="stickers">${JSON.stringify(ownStickers)}</script>`
   +`<p class="status" id="status" role="status" aria-live="polite"></p>`
   +`<p class="hint" id="shortcuts-hint">${escape(t('shortcutsHint'))}</p>`
   +`<div class="shortcuts" id="shortcuts" role="dialog" aria-modal="false" aria-labelledby="shortcuts-title" hidden>`
@@ -131,6 +136,31 @@ const pageHeaders={'Content-Type':'text/html; charset=utf-8','Cache-Control':'no
 const json=(response,status,body)=>{ response.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end(body===undefined?undefined:JSON.stringify(body)); };
 
 const largestBody=64*1024;
+/**
+ * The file gtmworks's gate stored for a request (#1375, contract.mjs fileHeaders), with the name the page sent it by;
+ * null when the request carries none. @param {import('node:http').IncomingMessage} request
+ */
+function storedOf(request) {
+ const id=request.headers[fileHeaders.stored], size=Number(request.headers[fileHeaders.size]), type=request.headers[fileHeaders.type];
+ if(typeof id!=='string'||!uuid.test(id)||!Number.isSafeInteger(size)||size<0||typeof type!=='string') return null;
+ let name='';
+ try { name=decodeURIComponent(String(request.headers[uploadHeader]??'')); } catch { name=''; }
+ return {stored:{id:id.toLowerCase(),size,type},name};
+}
+/**
+ * How a file is answered (#1375): the gate sends it from storage in this answer's place. An image (not drawn as a page:
+ * no SVG) or a PDF is shown in place; any other file is saved, never opened as a page of gtmworks's address.
+ * @param {{name:string,type:string}} file @param {string} id @param {boolean} save
+ */
+function fileAnswer(file,id,save) {
+ const inPlace=!save&&viewable(file.type);
+ const named=encodeURIComponent(file.name).replace(/['()*]/g,mark=>`%${mark.charCodeAt(0).toString(16).toUpperCase()}`);
+ return {[fileHeaders.send]:id,'Content-Type':inPlace?file.type:'application/octet-stream',
+  'Content-Disposition':`${inPlace?'inline':'attachment'}; filename*=UTF-8''${named}`,
+  'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',
+  ...(file.type==='application/pdf'&&inPlace?{}:{'Content-Security-Policy':"sandbox; default-src 'none'; img-src 'self'"})};
+}
+
 /** A write's JSON body, at most 64 KiB, or a Refused. @param {import('node:http').IncomingMessage} request @returns {Promise<Record<string,unknown>>} */
 function bodyOf(request) {
  return new Promise((resolve,reject)=>{
@@ -169,7 +199,7 @@ const pageOf=request=>pageNamed(request.headers['x-plan-board-page']);
 const pageNamed=page=>typeof page==='string'&&/^[0-9a-f]{32}$/.test(page)?page:undefined;
 // A Company Viewer is at most an Observer on every board: their every change is refused before the board is asked, but
 // asking to join a board and leaving one, which a Viewer may (the last element, true).
-/** @type {Array<[string,RegExp,(store:BoardStore,by:Asker,ids:string[],request:import('node:http').IncomingMessage)=>Promise<[number,unknown]>,boolean?]>} */
+/** @type {Array<[string,RegExp,(store:BoardStore,by:Asker,ids:string[],request:import('node:http').IncomingMessage)=>Promise<[number,unknown,Record<string,string>?]>,boolean?]>} */
 const routes=[
  ['POST',/^\/api\/boards$/,async(store,by,_,request)=>{
   const body=await bodyOf(request);
@@ -213,6 +243,32 @@ const routes=[
  ['POST',new RegExp(`^/api/boards/${id}/labels$`,'i'),async(store,by,[board],request)=>[201,await store.makeLabel(by,board,await bodyOf(request))]],
  ['PATCH',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label],request)=>[200,await store.changeLabel(by,label,await bodyOf(request))]],
  ['DELETE',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label])=>[200,await store.deleteLabel(by,label)]],
+ // A Plan card's attachments, cover and stickers (#1375). A file comes as the file the gate stored for the request; a
+ // link as JSON. A file deleted is named for the gate to delete from storage.
+ ['POST',new RegExp(`^/api/cards/${id}/attachments$`,'i'),async(store,by,[card],request)=>{
+  const file=storedOf(request);
+  const cover=new URL(request.url??'/','http://plan-board').searchParams.get('cover')==='true';
+  if(file) return [201,await store.attach(by,card,{stored:file.stored,name:file.name,cover})];
+  const body=await bodyOf(request);
+  return [201,await store.attach(by,card,{url:body.url,name:body.name})];
+ }],
+ ['PATCH',new RegExp(`^/api/attachments/${id}$`,'i'),async(store,by,[attachment],request)=>[200,await store.renameAttachment(by,attachment,await bodyOf(request))]],
+ ['DELETE',new RegExp(`^/api/attachments/${id}$`,'i'),async(store,by,[attachment])=>{
+  const {card,drop}=await store.deleteAttachment(by,attachment);
+  return [200,card,drop.length?{[fileHeaders.drop]:drop.join(',')}:{}];
+ }],
+ ['PUT',new RegExp(`^/api/cards/${id}/cover$`,'i'),async(store,by,[card],request)=>[200,await store.setCover(by,card,await bodyOf(request))]],
+ ['DELETE',new RegExp(`^/api/cards/${id}/cover$`,'i'),async(store,by,[card])=>[200,await store.setCover(by,card,null)]],
+ ['POST',new RegExp(`^/api/cards/${id}/stickers$`,'i'),async(store,by,[card],request)=>[201,await store.placeSticker(by,card,await bodyOf(request))]],
+ ['PATCH',new RegExp(`^/api/stickers/${id}$`,'i'),async(store,by,[sticker],request)=>[200,await store.moveSticker(by,sticker,await bodyOf(request))]],
+ ['DELETE',new RegExp(`^/api/stickers/${id}$`,'i'),async(store,by,[sticker])=>[200,await store.removeSticker(by,sticker)]],
+ // The stickers a person uploaded: theirs alone. A Viewer places no sticker, so uploads none.
+ ['GET',/^\/api\/me\/stickers$/,async(store,by)=>[200,await store.myStickers(by)]],
+ ['POST',/^\/api\/me\/stickers$/,async(store,by,_,request)=>[201,await store.uploadSticker(by,storedOf(request)?.stored??null)]],
+ ['DELETE',new RegExp(`^/api/me/stickers/${id}$`,'i'),async(store,by,[sticker])=>{
+  const {id:gone,drop}=await store.deleteSticker(by,sticker);
+  return [200,{id:gone},{[fileHeaders.drop]:drop.join(',')}];
+ }],
  // A person's own colour-blind mode: theirs alone, so a Viewer sets it too.
  ['PUT',/^\/api\/me\/settings$/,async(store,by,_,request)=>[200,await store.changeSettings(by,await bodyOf(request))],true],
 ];
@@ -293,13 +349,27 @@ export function planBoardServer({key,store}) {
   // Who the gate said the person is, and the Company's boards: the API every later route of the board reads people from.
   if(reading&&path==='/api/me') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({person:at.person,company:at.company,role:at.role,language:at.language,version}));
   if(reading&&path==='/api/boards') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(await store.boards(by)));
+  // A file (#1375): read by whoever may read it (db.mjs fileOf), and sent by the gate from storage in this answer's
+  // place; `?download` saves it rather than showing it.
+  const fileAsked=reading&&new RegExp(`^/api/files/${id}$`,'i').exec(path);
+  if(fileAsked&&store.fileOf) {
+   try {
+    const file=await store.fileOf(by,fileAsked[1]);
+    const save=new URL(request.url??'/','http://plan-board').searchParams.has('download');
+    return response.writeHead(200,fileAnswer(file,fileAsked[1].toLowerCase(),save)).end();
+   } catch(error) {
+    if(!(error instanceof Refused)) throw error;
+    return at.role===visitor?missing(response):json(response,error.status,{error:error.reason});
+   }
+  }
   for(const [method,pattern,route,viewerMay] of routes) {
    const matched=pattern.exec(path);
    // A HEAD is answered as its GET is, with no body.
    if(!matched||method!==(request.method==='HEAD'?'GET':request.method)) continue;
    if(method!=='GET'&&!viewerMay&&!writes(at.role)) { request.resume(); return json(response,403,{error:'readOnly'}); }
    try {
-    const [status,body]=await route(/** @type {BoardStore} */(store),{...by,page:pageOf(request)},matched.slice(1).map(one=>one.toLowerCase()),request);
+    const [status,body,headers]=await route(/** @type {BoardStore} */(store),{...by,page:pageOf(request)},matched.slice(1).map(one=>one.toLowerCase()),request);
+    for(const [name,value] of Object.entries(headers??{})) response.setHeader(name,value);
     return json(response,status,request.method==='HEAD'?undefined:body);
    } catch(error) {
     if(error instanceof Refused) {
