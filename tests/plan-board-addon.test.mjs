@@ -8,6 +8,7 @@ import { planBoardTokens, tokensFile } from '../scripts/plan-board-tokens.mjs';
 import { frameReader } from '../addons/plan-board/frames.mjs';
 import { planBoardServer, boardName } from '../addons/plan-board/app.mjs';
 import { Refused } from '../addons/plan-board/refused.mjs';
+import { visitorPath } from '../addons/plan-board/contract.mjs';
 
 // The Plan board Add-on (#1366, ADR 0045) as a running program: it answers only what came through gtmworks's gate, which
 // carries the install's gate key and who the person is, and gives the missing page to anything else, on a page, an API
@@ -22,6 +23,9 @@ const plan={id:'70000000-0000-4000-8000-000000000001',name:'Content plan',madeAt
 const open={id:'70000000-0000-4000-8000-000000000003',name:'Open plan',madeAt:'2026-12-05T00:00:00.000Z',visibility:'public'};
 const boards=[{company,...plan},{company:otherCompany,id:'70000000-0000-4000-8000-000000000002',name:'Aleem plan',madeAt:'2026-12-05T00:00:00.000Z'},{company,...open}];
 const shown=({company:_,...board})=>board;
+/** The board each card is on. */
+const openCard='71000000-0000-4000-8000-000000000003', planCard='71000000-0000-4000-8000-000000000001';
+const cards={[openCard]:open.id,[planCard]:plan.id};
 // Each is read by every Member of its Company, a Company Administrator its Admin; a visitor reads the public one alone
 // (#1370: db.mjs works out who reads which).
 // Who watches each board's changes (db.mjs `watch`), which the tests hand changes to as the store does after a commit.
@@ -34,6 +38,8 @@ const store={
   const visibility=found?.visibility??'company';
   return found?{...shown(found),visibility,role:by.role==='owner'?'admin':null,member:false,reads:by.role!=='visitor'||visibility==='public'}:null;
  },
+ // A Plan card's board, for the card's own address (#1372): a card on the public board and one on the Company's.
+ cardBoard:async(by,card)=>{ const on=cards[card.toLowerCase()]; return on?store.board(by,on):null; },
  contents:async(by,id)=>{ const read=await store.board(by,id); if(!read?.reads) throw new Refused(404,'notFound'); return {id,name:read.name,lists:[],archivedLists:[]}; },
  make:async(by,name)=>{ const made={company:by.company,id:randomUUID(),name,madeAt:new Date().toISOString()}; boards.push(made); return shown(made); },
 };
@@ -436,4 +442,30 @@ test('a visitor, passed by the gate with no person, reads a public board\'s page
  // A visitor's standing never carries a person, and a person's never lacks one.
  assert.equal((await ask(`/b/${open.id}`,gate({'x-gtmworks-role':'visitor'}))).status,404);
  assert.equal((await ask(`/b/${open.id}`,gate({'x-gtmworks-person':''}))).status,404);
+});
+
+test('a visitor opens a public board\'s Plan card at its own address, and gets the missing page for any other board\'s (#1644)',async()=>{
+ const visitor=gate({'x-gtmworks-person':'','x-gtmworks-role':'visitor'});
+ // The gate passes the card's address on for a visitor, as it does a board's page (contract.mjs).
+ assert.ok(visitorPath.test(`/c/${openCard}`));
+ assert.ok(visitorPath.test(`/c/${openCard.toUpperCase()}`));
+ for(const path of [`/c/${openCard}/x`,'/c/not-a-card',`/c/${openCard}/members`,`/api/cards/${openCard}`]) assert.ok(!visitorPath.test(path),path);
+ const page=await ask(`/c/${openCard}`,visitor);
+ assert.equal(page.status,200);
+ const html=await page.text();
+ assert.match(html,/<h1 id="board-name"><bdi>Open plan<\/bdi><\/h1>/);
+ assert.match(html,new RegExp(`data-card="${openCard}"`),'the card is open on its board');
+ assert.match(html,/data-can-change="false"/,'read only');
+ assert.match(html,/data-visitor="true"/);
+ // A card of a board that is not public, or no card at all, is the gate's own missing page, as a non-public board is.
+ for(const path of [`/c/${planCard}`,'/c/71000000-0000-4000-8000-000000000009']) {
+  const closed=await ask(path,visitor);
+  assert.equal(closed.status,404,path);
+  assert.equal(await closed.text(),'Not found',`${path}: nothing of the board`);
+ }
+ // A HEAD is answered as its GET, with no body; a visitor writes nothing at the card's address.
+ for(const [card,status] of [[openCard,200],[planCard,404]]) assert.equal((await fetch(`http://127.0.0.1:${port}/c/${card}`,{method:'HEAD',headers:visitor})).status,status,`HEAD ${card}`);
+ assert.equal((await fetch(`http://127.0.0.1:${port}/c/${openCard}`,{method:'POST',headers:visitor})).status,404);
+ // A Member of the Company opens either card at its address.
+ for(const card of [openCard,planCard]) assert.equal((await ask(`/c/${card}`,gate())).status,200,card);
 });

@@ -245,7 +245,7 @@ export function planBoardServer({key,store}) {
   if(!at) return missing(response);
   const path=new URL(request.url??'/','http://plan-board').pathname;
   const reading=request.method==='GET'||request.method==='HEAD';
-  // A visitor reaches a public board's page and its read alone (contract.mjs); the gate passes them for nothing else.
+  // A visitor reaches a public board's page, its cards' addresses and its read alone (contract.mjs); the gate passes them for nothing else.
   if(at.role===visitor&&(!reading||!visitorPath.test(path))) return missing(response);
   /** @type {Asker} */
   const by={person:at.person,company:at.company,role:at.role};

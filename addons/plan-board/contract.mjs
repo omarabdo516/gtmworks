@@ -24,7 +24,7 @@ const roles=Object.freeze(['viewer','contributor','manager','owner']);
 /**
  * A visitor's standing: someone who is no Member of the Company (signed out, or of another Company) opening a public
  * board by its address (#1370). The gate passes them with no person, and only for the paths `visitorPath` names; the
- * Add-on serves them a public board's page and its read alone.
+ * Add-on serves them a public board's page, its cards' own addresses and its read alone.
  */
 export const visitor='visitor';
 /**
@@ -35,8 +35,11 @@ export const adminsAlone=Object.freeze(['link.made','link.deleted','join.asked',
 const themes=new Set(['light','dark','device']);
 /** An id as Postgres writes a uuid. */
 export const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The Add-on's paths a visitor may be passed on for: a board's page, its read, and the page's own files. */
-export const visitorPath=new RegExp(`^/(?:b/${uuid.source.slice(1,-1)}|api/boards/${uuid.source.slice(1,-1)}|app\\.js|app\\.css|tokens\\.css)$`,'i');
+/**
+ * The Add-on's paths a visitor may be passed on for: a board's page, a Plan card's own address (its board's page with
+ * the card open, #1644), the board's read, and the page's own files.
+ */
+export const visitorPath=(id=>new RegExp(`^/(?:(?:b|c|api/boards)/${id}|app\\.js|app\\.css|tokens\\.css)$`,'i'))(uuid.source.slice(1,-1));
 // The address the gate serves the Add-on under: a Company's, /c/<slug>/plan/addon.
 const prefixPattern=/^\/c\/[a-z0-9-]+\/plan\/addon$/;
 
