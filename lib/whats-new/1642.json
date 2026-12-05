@@ -1,0 +1,6 @@
+{
+ "issue": 1642,
+ "date": "2026-12-05",
+ "en": { "title": "Move a list only to a board you can change", "body": "When you move a list to another board, the board list now shows only the boards where you are a Member or Admin, so you no longer pick a board that then refuses the move." },
+ "ar": { "title": "انقل القايمة بس لبورد تقدر تعدّل فيه", "body": "لما تنقل قايمة لبورد تاني، قايمة البوردات بقت بتوريك بس البوردات اللي إنت فيها عضو أو أدمن، فمبقتش تختار بورد وبعدين يرفض النقل." }
+}

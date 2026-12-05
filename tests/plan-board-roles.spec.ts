@@ -168,6 +168,59 @@ test('through the gate, a list moves to another board only when the person is a 
  } finally { await Promise.all([admin.context.close(),member.context.close()]); }
 });
 
+// #1642: the Move list panel offers a board only to who may change its lists (a Member or Admin of it, or a Company
+// Administrator); a board they read or observe, which would refuse the move, is not offered. The listing gives each board
+// the person's role, as one board's read does.
+/** Opens the Move list panel of the list "Moving" on a board; the names of the boards its picker offers. */
+async function openMovePicker(page:Page,board:string,t:Record<string,string>) {
+ await page.goto(`${frame}/b/${board}`);
+ const inner=inside(page);
+ await inner.getByRole('button',{name:fill(t.listActions,'Moving'),exact:true}).click();
+ await inner.getByRole('menu',{name:fill(t.listActions,'Moving'),exact:true}).getByRole('menuitem',{name:t.moveList}).click();
+ const picker=inner.getByRole('dialog',{name:t.moveList.replace(/…$/,'')}).getByRole('combobox',{name:t.boardLabel});
+ return ()=>picker.locator('option').allTextContents();
+}
+for(const [language,t] of [['en',en],['ar',ar]] as const) {
+ test(`the Move list panel offers only the boards the person may change, in ${language==='en'?'English':'Arabic'}`,async({browser})=>{
+  query(`update public.people set language='${language}' where id='${people.manager}'`);
+  const admin=await signedIn(browser,'reviewer@example.com');
+  const member=await signedIn(browser,'manager@example.com');
+  const owner=await signedIn(browser,'omar@example.com');
+  const viewer=await signedIn(browser,'viewer@example.com');
+  try {
+   const board=async(name:string,visibility:string)=>(await call(admin.request,'POST','boards',{name,visibility})).body.id as string;
+   const from=await board(`Picker from ${language}`,'company'), mine=await board(`Picker mine ${language}`,'private'), led=await board(`Picker led ${language}`,'company');
+   const seen=await board(`Picker seen ${language}`,'company'), observed=await board(`Picker observed ${language}`,'company'), hidden=await board(`Picker hidden ${language}`,'private');
+   for(const [id,role] of [[from,'member'],[mine,'member'],[led,'admin'],[observed,'observer']] as const)
+    expect((await call(admin.request,'POST',`boards/${id}/members`,{person:people.manager,role})).status).toBe(201);
+   // A Company Viewer given Member by a row the API would refuse acts as the Observer they are at most.
+   query(`insert into plan_board.members(company_id,board_id,person_id,role,added_by) values ('10000000-0000-0000-0000-000000000001','${mine}','${people.viewer}','member','${people.reviewer}')`);
+   await call(admin.request,'POST',`boards/${from}/lists`,{name:'Moving'});
+   // Through the gate, each board the person reads carries their role on it: none on a board they only read.
+   const listed=new Map(((await call(member.request,'GET','boards')).body as Array<{id:string,role:string|null}>).map(one=>[one.id,one.role]));
+   expect([from,mine,led,seen,observed].map(id=>listed.get(id))).toEqual(['member','member','admin',null,'observer']);
+   expect(listed.has(hidden)).toBe(false);
+   const ownerListed=new Map(((await call(owner.request,'GET','boards')).body as Array<{id:string,role:string|null}>).map(one=>[one.id,one.role]));
+   expect([from,mine,led,seen,observed,hidden].map(id=>ownerListed.get(id))).toEqual(Array(6).fill('admin'));
+   const viewerListed=new Map(((await call(viewer.request,'GET','boards')).body as Array<{id:string,role:string|null}>).map(one=>[one.id,one.role]));
+   expect([mine,seen].map(id=>viewerListed.get(id))).toEqual(['observer',null]);
+   // In the browser, the picker offers the board itself and the boards they are a Member or Admin of, and no other.
+   const offered=await openMovePicker(member.page,from,t);
+   await expect(inside(member.page).locator('html')).toHaveAttribute('dir',language==='ar'?'rtl':'ltr');
+   await expect.poll(offered).toEqual(expect.arrayContaining([fill(t.currentBoard,`Picker from ${language}`),`Picker mine ${language}`,`Picker led ${language}`]));
+   const names=await offered();
+   for(const name of [`Picker seen ${language}`,`Picker observed ${language}`,`Picker hidden ${language}`]) expect(names).not.toContain(name);
+   await member.page.screenshot({path:test.info().outputPath(`plan-board-move-picker-${language}.png`)});
+   // A Company Administrator may change every board: each is offered.
+   await expect.poll(await openMovePicker(owner.page,from,en))
+    .toEqual(expect.arrayContaining([`Picker mine ${language}`,`Picker led ${language}`,`Picker seen ${language}`,`Picker observed ${language}`,`Picker hidden ${language}`]));
+  } finally {
+   query(`update public.people set language='en' where id='${people.manager}'`);
+   await Promise.all([admin,member,owner,viewer].map(one=>one.context.close()));
+  }
+ });
+}
+
 test('through the gate, an Admin invites by name or email, changes roles, removes, keeps an invite link and answers requests; a member leaves; a board keeps an Admin',async({browser})=>{
  const admin=await signedIn(browser,'reviewer@example.com');
  const manager=await signedIn(browser,'manager@example.com');

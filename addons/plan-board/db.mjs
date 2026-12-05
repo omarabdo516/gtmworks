@@ -30,7 +30,11 @@ import { isZone, nextDue, reminders, repeats } from './dates.mjs';
 const here=dirname(fileURLToPath(import.meta.url));
 const migrationsAt=join(here,'migrations');
 
-/** @typedef {{id:string,name:string,madeAt:string}} Board */
+/**
+ * A board as the Company's boards are listed: with the person's role on it (null when they only read it), so a page offers
+ * a board to change only to who may change it (#1642).
+ * @typedef {{id:string,name:string,madeAt:string,visibility:string,role:BoardRole|null}} Board
+ */
 
 // Where lists and Plan cards stand, as the REA reading records it (data-model.md): a number, the first at 2^47 and each
 // added at the end at the end's number plus 16384; one moved or added between two stands at the number between them.
@@ -180,8 +184,8 @@ async function spreadAfter(db,change,kind,owner) {
  if(spreadOut) change.spreadOut=spreadOut;
  return spreadOut;
 }
-/** @param {{id:string,name:string,made_at:Date,visibility:string}} row @returns {Board} */
-const boardOf=row=>({id:row.id,name:row.name,madeAt:row.made_at.toISOString(),visibility:row.visibility});
+/** @param {{id:string,name:string,made_at:Date,visibility:string}} row @param {BoardRole|null} role the person's @returns {Board} */
+const boardOf=(row,role)=>({id:row.id,name:row.name,madeAt:row.made_at.toISOString(),visibility:row.visibility,role});
 
 // Who may do what on a board (#1370, spec #1365 "Board roles"). A board's members each have a role on it: an Observer
 // reads it, a Member also changes its lists and Plan cards, an Admin also changes its settings and its members. A
@@ -200,6 +204,11 @@ const cappedRole=(companyRole,role)=>companyRole==='viewer'?'observer':role;
  * Administrator acts as Admin, a Company Viewer as an Observer at most. @param {string|null|undefined} companyRole @param {BoardRole} role @returns {BoardRole}
  */
 const actingRole=(companyRole,role)=>companyRole==='owner'?'admin':cappedRole(companyRole??'',role);
+/**
+ * The role the person asking acts in on a board, from the role they were given there (null when they are not on it);
+ * null when they are not on it and are no Company Administrator. @param {Asker} by @param {BoardRole|null} member @returns {BoardRole|null}
+ */
+const roleOn=(by,member)=>member||by.role==='owner'?actingRole(by.role,member??'observer'):null;
 /**
  * What the person asking may do on a board: their role on it (null when they are not on it and are no Company
  * Administrator), whether they are its member, and whether they read it.
@@ -220,7 +229,7 @@ async function accessOf(db,by,id,{lock=false}={}) {
  const [{role:member}={role:null}]=by.person?await db.query('select role from plan_board.members where board_id=$1 and person_id=$2',[board.id,by.person]):[];
  board.member=member;
  /** @type {BoardRole|null} */
- const role=by.role==='owner'?'admin':board.member?cappedRole(by.role,board.member):null;
+ const role=roleOn(by,board.member);
  const reads=role!==null||board.visibility==='public'||(board.visibility==='company'&&by.role!=='visitor');
  return {id:board.id,name:board.name,visibility:board.visibility,role,member:Boolean(board.member),reads};
 }
@@ -448,13 +457,14 @@ export function boardStore(url) {
    finally { client.release(); }
   },
   /**
-   * The Company's boards the person reads, oldest first: every one for a Company Administrator; for anyone else those
-   * they are on and those of the Company or public.
+   * The Company's boards the person reads, oldest first, each with the person's role on it: every one for a Company
+   * Administrator; for anyone else those they are on and those of the Company or public.
    * @param {Asker} by @returns {Promise<Board[]>}
    */
-  boards:by=>inCompany(by.company,async db=>(await db.query(`select b.id,b.name,b.made_at,b.visibility from plan_board.boards b where b.company_id=$1
-   and ($2 or b.visibility<>'private' or exists(select 1 from plan_board.members m where m.board_id=b.id and m.person_id=$3::uuid)) order by b.made_at,b.id`,
-  [by.company,by.role==='owner',by.person||null])).map(boardOf)),
+  boards:by=>inCompany(by.company,async db=>(await db.query(`select b.id,b.name,b.made_at,b.visibility,m.role as member from plan_board.boards b
+   left join plan_board.members m on m.board_id=b.id and m.person_id=$3::uuid
+   where b.company_id=$1 and ($2 or b.visibility<>'private' or m.role is not null) order by b.made_at,b.id`,
+  [by.company,by.role==='owner',by.person||null])).map(row=>boardOf(row,roleOn(by,row.member)))),
   /**
    * One board of the Company and the person's access to it, or null when it is not the Company's. A private board the
    * person does not read comes back with `reads` false, no name, and whether they asked to join it, for the page that
@@ -485,7 +495,8 @@ export function boardStore(url) {
    await db.query(`insert into plan_board.labels(company_id,board_id,colour,created_by,created_at)
     select $1,$2,colour,$3,now()+n*interval '1 microsecond' from unnest($4::text[]) with ordinality as first(colour,n)`,[by.company,row.id,by.person,firstLabels]);
    await recordActivity(db,by,{board:row.id,kind:'board.created',after:{name,visibility}});
-   return boardOf(row);
+   // Its maker was just put on it as Admin; a Company Viewer acts on it as the Observer they are at most.
+   return boardOf(row,roleOn(by,'admin'));
   }),
   /**
    * The board a Plan card is on, for the card's own address (#1372), as `board` answers it for the person: any open card

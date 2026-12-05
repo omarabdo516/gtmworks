@@ -569,9 +569,10 @@
           text: index === here ? t('currentPosition', String(index + 1)) : String(index + 1) })));
       };
       fillPositions();
-      // The Company's other boards, read when the panel opens; another board's lists when it is chosen.
+      // The Company's other boards the person may change lists on (a Member or Admin of it), read when the panel opens;
+      // another board's lists when it is chosen. A board they only read or observe would refuse the move (#1642).
       api('GET', 'boards').then(boards => {
-        for (const one of boards) if (one.id !== board.id) boardSelect.append(el('option', { value: one.id, dir: 'auto', text: one.name }));
+        for (const one of boards) if (one.id !== board.id && (one.role === 'admin' || one.role === 'member')) boardSelect.append(el('option', { value: one.id, dir: 'auto', text: one.name }));
       }, () => {});
       // Until the chosen board's lists are read, there is nothing to move to: Move waits for them.
       boardSelect.addEventListener('change', async () => {
