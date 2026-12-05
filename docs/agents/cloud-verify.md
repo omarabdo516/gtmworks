@@ -39,8 +39,8 @@ It ends by printing:
 - the app: `http://127.0.0.1:3000`;
 - the seeded Administrator: `omar@example.com` / `local-seed-password` (every seeded person in `supabase/seed.sql` has that
   password: `manager@`, `reviewer@`, `viewer@`, `multi@example.com`);
-- the local database: `postgresql://postgres:postgres@127.0.0.1:54322/postgres`;
-- the local inbox, where sign-in and invite emails land: `http://127.0.0.1:54324`;
+- the local database: `postgresql://postgres:postgres@127.0.0.1:24322/postgres`;
+- the local inbox, where sign-in and invite emails land: `http://127.0.0.1:24324`;
 - the sign-in screenshot: `$TMPDIR/gtmworks-cloud/screens/cloud-verify-signed-in.png`;
 - the logs: `$TMPDIR/gtmworks-cloud/web.log` and `hermes.log` (`/tmp/gtmworks-cloud/` when `TMPDIR` is unset).
 

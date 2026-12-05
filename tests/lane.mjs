@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 // worker on port 3000+n (scripts/web.sh). One lane's tests change its data only, so files that share the seeded people
 // and companies run at the same time without seeing each other. Lane 0 is the stack every other script uses.
 // GTMWORKS_TEST_LANES sets how many lanes run (default 1, at most maxLanes); each worker takes the lane of its parallel
-// index. This file is also the one place that names the stack's ports (#225).
+// index. This file is also the one place that names the stack's ports (#225, #1621).
 
 export const maxLanes = 7;
 export const lanes = Math.max(1, Number.parseInt(process.env.GTMWORKS_TEST_LANES || '1', 10) || 1);
@@ -50,11 +50,17 @@ export function stackPortsOf(config) {
  }));
 }
 export const stackPorts = stackPortsOf(readFileSync('supabase/config.toml', 'utf8'));
-// Each lane moves every port by 100 (54321 -> 54421 for lane 1), as local-db.sh writes them.
+// Each lane moves every port by 100 (24321 -> 24421 for lane 1), as local-db.sh writes them.
 export const portOf = (role, n = lane) => stackPorts[role] + 100 * n;
 const ports = Object.values(stackPorts);
-// Every port any lane's stack binds, for net.ipv4.ip_local_reserved_ports (scripts/ci-runner.mjs reserved-ports).
-export const reservedPorts = `${Math.min(...ports)}-${Math.max(...ports) + 100 * (maxLanes - 1)}`;
+// Every port any lane's stack binds. The range lies below ephemeralPorts, the ports the kernel hands an outgoing
+// connection and Docker gives a container published without a host port (#1621): a socket the hosted runner's own agents
+// opened before the job (run 47563414007 found them on 54378 and 54450, then inside the old 54320-54929) held a lane's
+// port, and Docker cannot bind a port a connected socket holds (run 47565798322 proved it on the runner's kernel). No
+// reservation helps there: net.ipv4.ip_local_reserved_ports moves nothing already bound (#225 reserved the old range).
+export const stackPortRange = `${Math.min(...ports)}-${Math.max(...ports) + 100 * (maxLanes - 1)}`;
+/** Linux's default net.ipv4.ip_local_port_range, which the hosted runner keeps (run 47565798322 printed it). */
+export const ephemeralPorts = '32768-60999';
 export const mail = `http://127.0.0.1:${portOf('mail')}`;
 export const inbox = `${mail}/api/v1/messages`;
 // `npx supabase db query` and `supabase status` in the tests reach this lane's stack.

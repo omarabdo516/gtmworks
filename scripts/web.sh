@@ -40,7 +40,7 @@ export PLAN_BOARD_ADDRESS=${PLAN_BOARD_ADDRESS:-http://127.0.0.$((130 + lane)):8
 export PLAN_BOARD_KEY=${PLAN_BOARD_KEY:-$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))')}
 plan_board_url=${PLAN_BOARD_ADDRESS#http://}
 # Its data is its own schema of the lane's database, reached by its own role (#1367, scripts/local-db.sh).
-plan_board_database=${PLAN_BOARD_DATABASE_URL:-postgresql://plan_board:plan-board-local@127.0.0.1:$((54322 + 100 * lane))/postgres}
+plan_board_database=${PLAN_BOARD_DATABASE_URL:-postgresql://plan_board:plan-board-local@127.0.0.1:$((24322 + 100 * lane))/postgres}
 PLAN_BOARD_REMIND_SECONDS=2 PLAN_BOARD_DATABASE_URL=$plan_board_database HOST=${plan_board_url%:*} PORT=${plan_board_url##*:} node addons/plan-board/server.mjs &
 plan_board_pid=$!
 GTMWORKS_SELF_HOSTED=${WORKER_SELF_HOSTED:-} node worker/index.mjs &

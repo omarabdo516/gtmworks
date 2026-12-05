@@ -107,8 +107,8 @@ else
 EOF
 fi
 cat << EOF
-  Local database:  postgresql://postgres:postgres@127.0.0.1:54322/postgres
-  Local inbox:     http://127.0.0.1:54324 (sign-in and invite emails land here)
+  Local database:  postgresql://postgres:postgres@127.0.0.1:24322/postgres
+  Local inbox:     http://127.0.0.1:24324 (sign-in and invite emails land here)
   Logs:            $state/web.log, $state/hermes.log
   Walk the journey: npm run cloud:verify    Stop: npm run cloud:down
 EOF

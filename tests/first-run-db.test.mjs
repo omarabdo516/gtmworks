@@ -12,7 +12,7 @@ function stubExecution(t,implementation) {
  syncBuiltinESMExports();
  t.after(()=>{t.mock.restoreAll(); syncBuiltinESMExports();});
  const previous=process.env.NEXT_PUBLIC_SUPABASE_URL;
- process.env.NEXT_PUBLIC_SUPABASE_URL='http://127.0.0.1:54321';
+ process.env.NEXT_PUBLIC_SUPABASE_URL='http://127.0.0.1:24321';
  t.after(()=>{if(previous===undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL=previous;});
  return command;
 }
@@ -73,7 +73,7 @@ test('local SELECTs parse the CLI non-agent row array and retain native JSON typ
  const command=stubExecution(t,()=>output);
  const sql='select count(*)::int accounts from auth.users';
  assert.deepEqual(localQuery(sql,baseURL),[{accounts:1,people:1,role:'owner',language:'ar'}]);
- assert.deepEqual(command.mock.calls[0].arguments,['npx',['--no-install','supabase','db','query',sql,'--db-url','postgresql://postgres:postgres@127.0.0.1:54322/postgres','--yes','-o','json','--agent','no'],{cwd:process.cwd(),encoding:'utf8'}]);
+ assert.deepEqual(command.mock.calls[0].arguments,['npx',['--no-install','supabase','db','query',sql,'--db-url','postgresql://postgres:postgres@127.0.0.1:24322/postgres','--yes','-o','json','--agent','no'],{cwd:process.cwd(),encoding:'utf8'}]);
  output='[]';
  assert.deepEqual(localQuery(sql,baseURL),[]);
  output='{"rows":[]}';

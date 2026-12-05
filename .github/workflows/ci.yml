@@ -198,11 +198,6 @@ jobs:
           path: ${{ runner.temp }}/supabase-images
           key: ${{ steps.images.outputs.key }}
           lookup-only: true
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         if: ${{ steps.lookup.outputs.cache-hit != 'true' }}
         with:
@@ -229,11 +224,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -265,11 +255,6 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@v4
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -464,11 +449,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         id: node
         with:
@@ -635,11 +615,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         id: node
         with:
@@ -723,11 +698,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: reserve the stack's ports
-        if: ${{ runner.environment == 'github-hosted' }}
-        run: |
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports="$(node scripts/ci-runner.mjs reserved-ports)"
-          sysctl net.ipv4.ip_local_reserved_ports
       - uses: actions/setup-node@v4
         id: node
         with:

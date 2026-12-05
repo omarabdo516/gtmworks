@@ -39,7 +39,13 @@ fi
 project=$(sed -n 's/^project_id = "\(.*\)"$/\1/p' "$tmp_dir/supabase/config.toml")
 existing=false
 if docker volume inspect "supabase_db_$project" > /dev/null 2>&1; then existing=true; fi
-npx --no-install supabase start --workdir "$tmp_dir"
+# A stack that does not start says what holds a port in the stacks' range (#1621): a port another socket or container
+# took makes Docker refuse the container that publishes it, and the CLI's error names only the port.
+npx --no-install supabase start --workdir "$tmp_dir" || {
+  status=$?
+  node scripts/ci-runner.mjs holders || true
+  exit "$status"
+}
 if [[ $existing == true ]]; then npx --no-install supabase db reset --workdir "$tmp_dir"; fi
 # Each seeded Company's Engine record points at this lane's fake Hermes, with the key scripts/web.sh gives the app (#380):
 # the record is the only place the app and worker read them, and the snapshot below keeps the same records for every file.

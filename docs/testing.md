@@ -15,7 +15,8 @@ workflow's header (`.github/workflows/ci.yml`), `docs/agents/checks.md` and `doc
 restate none of it. A number the workflow sets (a job's time limit, the shard count, the lanes a shard runs) is written
 only in the workflow, beside the run it was measured on: read it there. As Hermes and T3 Code run their CI (#76), a
 first job decides what runs. Every job runs on a GitHub-hosted `ubuntu-latest` runner (vault decision 0038, #334), and a
-job that starts the local Supabase stack first reserves its ports (`scripts/ci-runner.mjs reserved-ports`, #225).
+stack's ports lie below the range the runner's kernel and Docker hand out, so nothing on the runner can hold one (#1621,
+`tests/lane.mjs`).
 
 In the merge queue and on a push to `main`, "yes" means unless every changed file is a document; on a pull request a
 suite runs when its own files change, as the list below the table says.
