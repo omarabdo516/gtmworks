@@ -1,0 +1,6 @@
+{
+ "issue": 1374,
+ "date": "2026-12-05",
+ "en": { "title": "Checklists on Plan cards", "body": "Add checklists to a Plan card, or copy the items of another; tick, reorder and hide checked items, give an item its own member and due date, and turn an item into a card. The card shows how many items are done." },
+ "ar": { "title": "تشيك ليست على شغلانات بورد الخطة", "body": "ضيف تشيك ليست على أي شغلانة، أو انسخ بنود واحدة تانية؛ علّم البنود اللي خلصت ورتّبها وخبّيها، واختار لكل بند عضو وميعاد، وحوّل أي بند لشغلانة لوحده. والشغلانة بتوريك كام بند خلص من الكل." }
+}

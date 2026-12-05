@@ -248,3 +248,45 @@ select:focus-visible { outline: 2px solid var(--pb-focus); outline-offset: 2px; 
 .closed { max-width: 560px; }
 .closed form, .closed .button { margin-block-start: var(--pb-space-md); }
 a.button { display: inline-block; text-decoration: none; padding: 4px var(--pb-space-md); border-radius: var(--pb-radius-md); background: var(--pb-primary); color: var(--pb-on-primary); font-weight: var(--pb-fw-semibold); }
+/* A card's checklists (#1374): each with its title, a progress bar that turns green once every item is checked, and its
+   items, each with its tick, its text, its due date, its member and its actions. The card front carries how many are
+   checked of all of them. */
+.card .badges { display: flex; flex-wrap: wrap; gap: var(--pb-space-xs); margin-block-start: var(--pb-space-xs); }
+.card .card-name { display: block; }
+.badge.all-done { color: var(--pb-colour-green); }
+.checklists { display: grid; gap: var(--pb-space-lg); margin-block-start: var(--pb-space-lg); }
+.checklist-head { display: flex; align-items: center; gap: var(--pb-space-sm); }
+.checklist-mark { color: var(--pb-text-2); }
+.checklist-title { flex: 1 1 auto; min-width: 0; margin: 0; font-size: var(--pb-fs-base); font-weight: var(--pb-fw-semibold); overflow-wrap: anywhere; }
+.checklist-name { display: block; width: 100%; border: 0; background: none; padding: 2px var(--pb-space-xs); text-align: start; font-weight: inherit; overflow-wrap: anywhere; }
+.checklist-head[draggable="true"] { cursor: grab; }
+.checklist-tools { display: flex; flex-wrap: wrap; gap: var(--pb-space-xs); }
+.checklist-tools button, .add-item { background: var(--pb-btn2); font-size: var(--pb-fs-sm); }
+.checklist-tools button:hover, .add-item:hover { background: var(--pb-btn2-hover); }
+.progress { display: flex; align-items: center; gap: var(--pb-space-sm); margin-block: var(--pb-space-sm); }
+.progress .percent { flex: 0 0 auto; min-width: 3ch; font-size: var(--pb-fs-xs); color: var(--pb-text-2); }
+.progress .bar { flex: 1 1 auto; height: 8px; border-radius: var(--pb-radius-full); background: var(--pb-btn2); overflow: hidden; }
+.progress .bar span { display: block; height: 100%; border-radius: inherit; background: var(--pb-colour-blue); transition: inline-size 0.15s; }
+.progress.all-done .bar span { background: var(--pb-colour-green); }
+.items { list-style: none; margin: 0 0 var(--pb-space-sm); padding: 0; display: grid; gap: 2px; }
+.item { display: flex; align-items: flex-start; gap: var(--pb-space-sm); padding: 2px var(--pb-space-xs); border-radius: var(--pb-radius-md); }
+.item:hover { background: var(--pb-hover); }
+.item-handle { flex: none; margin-block-start: 4px; color: var(--pb-text-3); font-size: var(--pb-fs-xs); letter-spacing: -2px; cursor: grab; user-select: none; }
+.item input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin-block-start: 6px; accent-color: var(--pb-primary); }
+.item-name { flex: 1 1 auto; min-width: 0; border: 0; background: none; padding: 2px var(--pb-space-xs); text-align: start; overflow-wrap: anywhere; }
+.item-name:hover { background: none; }
+.item.checked .item-name { color: var(--pb-text-2); text-decoration: line-through; }
+.item-input { flex: 1 1 auto; }
+.item-tools { display: flex; align-items: center; gap: var(--pb-space-xs); flex: none; }
+.item-due, .item-actions { border: 0; background: none; padding: 2px var(--pb-space-xs); font-size: var(--pb-fs-xs); color: var(--pb-text-2); }
+.item-due.set { background: var(--pb-btn2); border-radius: var(--pb-radius-sm); }
+.item-due.overdue { color: var(--pb-danger); }
+.face.small { width: 24px; height: 24px; font-size: var(--pb-fs-xs); }
+.all-checked { padding: var(--pb-space-xs); font-size: var(--pb-fs-sm); color: var(--pb-text-2); }
+.item-composer { display: grid; gap: var(--pb-space-xs); }
+.item-composer .row { margin: 0; }
+.popover .menu { display: grid; }
+.popover .menu button { border: 0; background: none; text-align: start; padding: 6px var(--pb-space-sm); }
+.popover .menu button:hover { background: var(--pb-hover); }
+.popover .menu button.danger { margin: 0; }
+.popover button.danger.wide { margin: 0; }

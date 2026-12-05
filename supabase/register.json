@@ -573,6 +573,15 @@
     },
     "join_requests": {
      "why": "Members of the Company who asked to be on a Plan board, until one of its Admins answers (#1370)."
+    },
+    "checklists": {
+     "why": "A Plan card's checklists, named and ordered by the people who use them (#1374)."
+    },
+    "checklist_items": {
+     "why": "The items of a Plan card's checklist, in order, each ticked or not, with its own member and due date, set by people (#1374)."
+    },
+    "item_reminders": {
+     "why": "Each reminder of a Plan checklist item's due date that came due, once per due date, with the people it is for (#1374); notifications (#1377) deliver it."
     }
    }
   }

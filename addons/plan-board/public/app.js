@@ -168,7 +168,14 @@
       const at = new Map(moved.map(one => [one.id, one.position]));
       for (const list of [...board.lists, ...board.archivedLists]) {
         if (at.has(list.id)) list.position = at.get(list.id);
-        for (const card of list.cards ?? []) if (at.has(card.id)) card.position = at.get(card.id);
+        for (const card of list.cards ?? []) {
+          if (at.has(card.id)) card.position = at.get(card.id);
+          // A card's checklists and their items (#1374).
+          for (const checklist of card.checklists ?? []) {
+            if (at.has(checklist.id)) checklist.position = at.get(checklist.id);
+            for (const item of checklist.items) if (at.has(item.id)) item.position = at.get(item.id);
+          }
+        }
       }
     };
 
@@ -260,11 +267,13 @@
           const list = listOf(after.list);
           if (!list) return false;
           // A copy of a card (#1380) has its dates, members and labels (#1372).
+          // A copy with checklists has items whose ids the page does not hold: the board is read again (#1374).
           const source = after.copiedFrom ? cardOf(after.copiedFrom)?.card : null;
-          if (after.copiedFrom && !source) return false;
-          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null,
+          if (after.copiedFrom && (!source || source.checklists.length)) return false;
+          // A card made from a checklist item (#1374) has the item's member and due date.
+          if (!cardOf(entry.card)) list.cards.push({ start: null, due: after.due ?? null, complete: false, repeat: null, reminder: null,
             ...(source && { start: source.start, due: source.due, complete: source.complete, repeat: source.repeat, reminder: source.reminder }),
-            members: [...(source?.members ?? [])], labels: [...(source?.labels ?? [])], id: entry.card, list: list.id, name: after.name, position: after.position });
+            members: [...(source?.members ?? after.members ?? [])], labels: [...(source?.labels ?? [])], checklists: [], id: entry.card, list: list.id, name: after.name, position: after.position });
           break;
         }
         case 'card.moved': {
@@ -298,6 +307,12 @@
         }
         case 'card.completed': { const found = cardOf(entry.card); if (!found) return false; found.card.complete = after.complete; break; }
         case 'card.repeated': { const found = cardOf(entry.card); if (!found) return false; Object.assign(found.card, { start: after.start, due: after.due, complete: false }); break; }
+        // A card's checklists and their items (#1374).
+        case 'checklist.added': case 'checklist.renamed': case 'checklist.moved': case 'checklist.deleted':
+        case 'item.added': case 'item.renamed': case 'item.checked': case 'item.unchecked': case 'item.moved': case 'item.deleted':
+        case 'item.member_changed': case 'item.due_changed': case 'item.converted':
+          if (!applyChecklist(entry)) return false;
+          break;
         case 'label.created':
           if (!board.labels.some(label => label.id === after.label)) board.labels.push({ id: after.label, name: after.name, colour: after.colour });
           break;
@@ -324,6 +339,45 @@
       for (const list of board.lists) list.cards.sort(byPosition);
       // A composer below a Plan card that went to another list stays open at the end of its own.
       if (composer && composer.after !== 'end' && composer.after !== null && !listOf(composer.list)?.cards.some(card => card.id === composer.after)) composer.after = 'end';
+      return true;
+    }
+
+    /** One change of a card's checklists (#1374) put on the board as the store made it; false when the page cannot. */
+    function applyChecklist({ kind, card: cardId, before, after }) {
+      const found = cardOf(cardId);
+      if (!found) return false;
+      const card = found.card;
+      const checklistOf = id => card.checklists.find(one => one.id === id);
+      const itemOf = id => { for (const checklist of card.checklists) { const item = checklist.items.find(one => one.id === id); if (item) return { checklist, item }; } return null; };
+      const newItem = (id, name, position) => ({ id, name, position, checked: false, member: null, due: null });
+      if (kind === 'checklist.added') {
+        if (!checklistOf(after.checklist)) card.checklists.push({ id: after.checklist, name: after.name, position: after.position, items: after.items.map(one => newItem(one.item, one.name, one.position)) });
+      } else if (kind.startsWith('checklist.')) {
+        const checklist = checklistOf((after ?? before).checklist);
+        if (!checklist) return false;
+        if (kind === 'checklist.deleted') card.checklists.splice(card.checklists.indexOf(checklist), 1);
+        else Object.assign(checklist, kind === 'checklist.renamed' ? { name: after.name } : { position: after.position });
+      } else if (kind === 'item.added') {
+        const checklist = checklistOf(after.checklist);
+        if (!checklist) return false;
+        if (!itemOf(after.item)) checklist.items.push(newItem(after.item, after.name, after.position));
+      } else {
+        const at = itemOf((after ?? before).item ?? before.item);
+        if (!at) return false;
+        if (kind === 'item.deleted' || kind === 'item.converted') at.checklist.items.splice(at.checklist.items.indexOf(at.item), 1);
+        else if (kind === 'item.moved') {
+          const to = checklistOf(after.checklist);
+          if (!to) return false;
+          at.checklist.items.splice(at.checklist.items.indexOf(at.item), 1);
+          at.item.position = after.position;
+          to.items.push(at.item);
+        } else {
+          const field = { 'item.renamed': 'name', 'item.checked': 'checked', 'item.unchecked': 'checked', 'item.member_changed': 'member', 'item.due_changed': 'due' }[kind];
+          at.item[field] = after[field];
+        }
+      }
+      card.checklists.sort(byPosition);
+      for (const checklist of card.checklists) checklist.items.sort(byPosition);
       return true;
     }
 
@@ -431,9 +485,10 @@
       if (composer?.list === list.id && composer.after === null) cards.append(drawComposer(list));
       for (const card of list.cards) {
         // A card front opens the card at its own address on a press, or Enter once it has focus (#1372).
-        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
+        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name),
           onclick: () => { if (!dragged) openCard(card.id); },
-          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } }));
+          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } },
+        el('span', { class: 'card-name', text: card.name }), badgesOf(card)));
         if (composer?.list === list.id && composer.after === card.id) cards.append(drawComposer(list));
       }
       item.append(cards);
@@ -444,6 +499,15 @@
       return item;
     }
 
+    /** A card's checklist items, ticked and in all (#1374). */
+    const progressOf = card => { const items = (card.checklists ?? []).flatMap(checklist => checklist.items); return { done: items.filter(item => item.checked).length, total: items.length }; };
+    /** A card front's badges: how many of its checklist items are ticked of all of them, marked once all are (#1374). */
+    function badgesOf(card) {
+      const { done, total } = progressOf(card);
+      if (!total) return null;
+      return el('div', { class: 'badges' }, el('span', { class: `badge checklist-badge${done === total ? ' all-done' : ''}`, role: 'img', 'aria-label': t('checklistBadge', done, total), title: t('checklistBadge', done, total) },
+        el('span', { 'aria-hidden': 'true', text: '☑ ' }), el('bdi', { dir: 'ltr', text: t('cardCount', done, total) })));
+    }
     /** A card that takes a list past its card limit says so, besides the list's own mark (#1380). */
     const warnPast = list => { if (list.cardLimit != null && list.cards.length > list.cardLimit) say(t('passedLimit', list.name)); };
     /** How many cards a list holds against its card limit, when it has one. */
@@ -696,7 +760,7 @@
         const index = at === 'end' ? list.cards.length : at === null ? 0 : list.cards.findIndex(card => card.id === at) + 1;
         const previous = list.cards[index - 1], next = list.cards[index];
         // A card has the whole shape of one the board reads (#1372), so it opens and is joined before a reload.
-        const card = { id: `pending-${++pending}`, list: list.id, name, start: null, due: null, complete: false, repeat: null, reminder: null, members: [], labels: [] };
+        const card = { id: `pending-${++pending}`, list: list.id, name, start: null, due: null, complete: false, repeat: null, reminder: null, members: [], labels: [], checklists: [] };
         list.cards.splice(index, 0, card);
         warnPast(list);
         if (at !== 'end') composer.after = card.id;
@@ -816,6 +880,13 @@
 
     /** The open card: its id, the popover open in it, and what the popovers hold while they are open. */
     let opened = null, popover = null, editing = null, search = '', windowKept = null;
+    // Its checklists (#1374): the item composer open (its checklist and what is typed), the item and the checklist title
+    // being edited, and the item or checklist a popover is about.
+    let addingItem = null, editingItem = null, renamingChecklist = null, popoverFor = null;
+    /** The id each checklist or item added on the page was saved with, by the one it had until then (focus follows it). */
+    const savedAs = new Map();
+    /** Clears what the card's checklists hold open, when another card opens or this one closes. */
+    const forgetChecklists = () => { addingItem = null; editingItem = null; renamingChecklist = null; popoverFor = null; };
     let colourBlind = boardPage.classList.contains('colour-blind');
     const cardOf = id => { for (const list of board?.lists ?? []) { const card = list.cards.find(one => one.id === id); if (card) return { card, list }; } return null; };
     const address = (path, replace = false) => {
@@ -828,6 +899,7 @@
       if (!cardOf(id) || id.startsWith('pending-')) return;
       if (!opened) windowKept = document.activeElement;
       opened = id; popover = null; editing = null; search = '';
+      forgetChecklists();
       if (push) address(`c/${id}`, replace);
       drawCard();
       cardWindow.querySelector('.card-window').focus();
@@ -836,6 +908,7 @@
       if (!opened) return;
       const was = opened;
       opened = null; popover = null; editing = null;
+      forgetChecklists();
       if (push) address(`b/${boardId}`);
       drawCard();
       const front = canvas.querySelector(`[data-card="${was}"]`);
@@ -859,20 +932,39 @@
     // moved on by a mark of done saved meanwhile): it never shows dates the card does not have.
     let datesShown = null;
     const datesOf = card => card ? [card.start, card.due, card.repeat, card.reminder].join('|') : null;
+    // A form being filled in a checklist's popover (#1374) is not drawn again either: adding a checklist, an item's due date.
     const redraw = () => {
-      if (popover === 'dates' ? datesShown !== datesOf(cardOf(opened)?.card) : popover !== 'move' && !editing) drawCard();
+      if (popover === 'dates' ? datesShown !== datesOf(cardOf(opened)?.card) : !['move', 'checklist', 'item-due'].includes(popover) && !editing) drawCard();
     };
-    /** @param path the path after the card's, or a function giving it when the write's turn comes */
-    function saveCard(card, path, method, body, { draw: now = true } = {}) {
-      if (now) drawCard();
+    /**
+     * @param path the path after the card's (from '' or '/'), or another path of the API, or a function giving it when the
+     * write's turn comes
+     * @param options `draw`: false saves without drawing the card again; `front`: the card front is drawn again too (a
+     * checklist's change moves its badge); `saved`: given the answer as soon as it comes, before the card's fields are put
+     * back (the ids and positions of what the change made)
+     */
+    function saveCard(card, path, method, body, { draw: now = true, front = false, saved } = {}) {
+      if (now) { if (front) draw(); else drawCard(); }
       changing.set(card, (changing.get(card) ?? 0) + 1);
-      return write(method, () => `cards/${card.id}${typeof path === 'function' ? path() : path}`, body).then(made => {
+      const where = () => { const asked = typeof path === 'function' ? path() : path; return asked === '' || asked.startsWith('/') ? `cards/${card.id}${asked}` : asked; };
+      return write(method, where, body).then(made => {
         const left = changing.get(card) - 1;
         if (left) changing.set(card, left); else changing.delete(card);
+        if (made) { saved?.(made); keepPositions(card, made); }
         if (!made || left) return;
-        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels']) card[field] = made[field];
-        redraw();
+        const badge = progressOf(card);
+        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels', 'checklists']) card[field] = made[field];
+        const answered = progressOf(card);
+        if (answered.done !== badge.done || answered.total !== badge.total) draw(); else redraw();
       });
+    }
+    /** The saved positions of a card's checklists and items, from an answer: a later move works its number out from them. */
+    function keepPositions(card, made) {
+      const at = new Map((made.checklists ?? []).flatMap(checklist => [[checklist.id, checklist.position], ...checklist.items.map(item => [item.id, item.position])]));
+      for (const checklist of card.checklists) {
+        if (at.has(checklist.id)) checklist.position = at.get(checklist.id);
+        for (const item of checklist.items) if (at.has(item.id)) item.position = at.get(item.id);
+      }
     }
     function toggleMember(card, person) {
       const on = card.members.includes(person);
@@ -882,7 +974,8 @@
     function toggleLabel(card, label) {
       const on = card.labels.includes(label.id);
       card.labels = on ? card.labels.filter(one => one !== label.id) : board.labels.filter(one => one.id === label.id || card.labels.includes(one.id)).map(one => one.id);
-      return saveCard(card, on ? `/labels/${label.id}` : '/labels', on ? 'DELETE' : 'POST', on ? undefined : { label: label.id });
+      // The label's id is read when the write's turn comes: one made a moment ago has its saved id by then.
+      return saveCard(card, () => on ? `/labels/${label.id}` : '/labels', on ? 'DELETE' : 'POST', on ? undefined : () => ({ label: label.id }));
     }
     /** Space joins the card or leaves it: the open card, else the card front with focus or under the pointer. */
     let hovered = null;
@@ -901,9 +994,12 @@
       const { card, list } = found;
       // Focus inside the card stays on the control drawn in its place, or else on the card itself.
       const hadFocus = cardWindow.contains(document.activeElement);
-      const focused = hadFocus ? (document.activeElement.dataset.focus ?? null) : null;
+      // A checklist or an item saved meanwhile has its id in place of the one it had on the page.
+      const focused = hadFocus ? (document.activeElement.dataset.focus?.replace(/pending-\d+/g, id => savedAs.get(id) ?? id) ?? null) : null;
       const kept = cardWindow.querySelector('.popover input[type="search"]');
       const keptAt = kept ? [kept.selectionStart, kept.selectionEnd] : null;
+      // Text being typed in the card (an item, a checklist's title) keeps its caret where it was.
+      const typing = hadFocus && document.activeElement.matches('textarea[data-focus], input[type="text"][data-focus]') ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
 
       const head = el('header', { class: 'card-head' },
         canChange
@@ -930,19 +1026,28 @@
         el('button', { type: 'button', 'data-focus': 'join', text: card.members.includes(myself) ? t('leave') : t('join'), onclick: () => toggleMember(card, myself) }),
         el('button', { type: 'button', 'data-focus': 'members-action', 'aria-haspopup': 'dialog', text: t('members'), onclick: () => openPopover('members') }),
         el('button', { type: 'button', 'data-focus': 'labels-action', 'aria-haspopup': 'dialog', text: t('labels'), onclick: () => openPopover('labels') }),
-        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }));
+        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }),
+        el('button', { type: 'button', 'data-focus': 'checklist-action', 'aria-haspopup': 'dialog', text: t('checklist'), onclick: () => openPopover('checklist') }));
 
       const box = el('section', { class: 'card-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'card-title', tabindex: '-1', 'data-open-card': card.id,
         onkeydown: event => cardKeys(event, card, list) },
-        head, title, el('div', { class: 'card-fields' }, members, labels, dates), actions, popover && drawPopover(card, list));
+        head, title, el('div', { class: 'card-fields' }, members, labels, dates), drawChecklists(card), actions, popover && drawPopover(card, list));
       cardWindow.replaceChildren(box);
       cardWindow.hidden = false;
       boardInert(true);
+      // A popover about one checklist or item opens below what opened it.
+      const anchor = popoverFor && box.querySelector(`[data-anchor="${popover}:${popoverFor}"]`);
+      const shown = box.querySelector('.popover');
+      if (anchor && shown) shown.style.insetBlockStart = `${anchor.offsetTop + anchor.offsetHeight + 4}px`;
       if (hadFocus) (focused && box.querySelector(`[data-focus="${focused}"]`) || box).focus();
+      if (typing && document.activeElement.matches('textarea, input[type="text"]')) document.activeElement.setSelectionRange(...typing);
       const searchInput = box.querySelector('.popover input[type="search"]');
       if (searchInput && keptAt) { searchInput.focus(); searchInput.setSelectionRange(...keptAt); }
     }
-    function openPopover(name) { popover = popover === name ? null : name; editing = null; search = ''; drawCard(); cardWindow.querySelector('.popover input, .popover button')?.focus(); }
+    function openPopover(name, about = null) {
+      popover = popover === name && popoverFor === about ? null : name; popoverFor = popover ? about : null; editing = null; search = '';
+      drawCard(); cardWindow.querySelector('.popover input, .popover select, .popover button')?.focus();
+    }
 
     /** A label as a chip: its colour, its name, and in colour-blind mode its hue's pattern. */
     function chip(label, extra = {}) {
@@ -971,7 +1076,7 @@
         if (keep && name && name !== card.name) {
           card.name = name;
           const front = canvas.querySelector(`[data-card="${card.id}"]`);
-          if (front) { front.textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
+          if (front) { front.querySelector('.card-name').textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
           // Saved without drawing the card again now: the control the person pressed to leave the title still gets the press.
           saveCard(card, '', 'PATCH', { name }, { draw: false });
         } else text.value = card.name;
@@ -1002,7 +1107,11 @@
     }
 
     function drawPopover(card, list) {
-      const close = () => { const was = popover; popover = null; editing = null; drawCard(); cardWindow.querySelector(`[data-focus="${was}"], [data-focus="${was}-action"]`)?.focus(); };
+      const close = () => {
+        const was = popover, about = popoverFor;
+        popover = null; popoverFor = null; editing = null; drawCard();
+        cardWindow.querySelector(about ? `[data-anchor="${was}:${about}"]` : `[data-focus="${was}"], [data-focus="${was}-action"]`)?.focus();
+      };
       const shell = (title, ...body) => el('div', { class: 'popover', role: 'dialog', 'aria-label': title,
         onkeydown: event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } } },
       el('div', { class: 'popover-head' }, el('h3', { text: title }), el('button', { type: 'button', class: 'close', 'aria-label': t('close'), text: '×', onclick: close })), ...body);
@@ -1076,6 +1185,8 @@
             editing.id ? el('button', { type: 'button', class: 'danger', text: t('deleteLabel'), onclick: remove }) : null));
       }
       if (popover === 'dates') return drawDatesPopover(card, close);
+      const checklistPopover = drawChecklistPopover(card, list, shell, close, searchBox, matches);
+      if (checklistPopover) return checklistPopover;
       if (popover === 'move') {
         const choice = el('select', { 'aria-label': t('list') }, board.lists.map(one => el('option', { value: one.id, selected: one.id === list.id, text: one.name })));
         const place = el('select', { 'aria-label': t('position') });
@@ -1169,6 +1280,340 @@
         el('button', { type: 'button', text: t('remove'), onclick: () => save({ start: null, due: null, repeat: null, reminder: null }) })));
     }
 
+    // ---------- the open card's checklists (#1374) ----------
+    // A card's checklists, in their order, each with its title, its progress bar and its items. A Member adds one (empty,
+    // or with a copy of the items of another checklist of the board), renames it, reorders it (dragging its title, or
+    // Alt+↑ and Alt+↓) and deletes it; adds items (Enter adds one and keeps the composer open for the next), ticks,
+    // renames, reorders (dragging, or Alt+↑ and Alt+↓, into another checklist of the card too) and deletes them, gives one
+    // its own member and due date, and turns one into a card at the end of the card's list. Hiding a checklist's ticked
+    // items is the person's own choice, kept on this browser.
+    const hiddenKey = 'plan-board:hide-checked';
+    const hidden = new Set((() => { try { const kept = JSON.parse(localStorage.getItem(hiddenKey) || '[]'); return Array.isArray(kept) ? kept : []; } catch { return []; } })());
+    const keepHidden = () => { try { localStorage.setItem(hiddenKey, JSON.stringify([...hidden].slice(-500))); } catch { /* kept for this page alone */ } };
+    /** What is being dragged in the open card: a checklist or an item. */
+    let draggedChecklist = null, draggedItem = null;
+    const checklistsSave = (card, path, method, body, options = {}) => saveCard(card, path, method, body, { front: true, ...options });
+
+    function drawChecklists(card) {
+      if (!card.checklists.length) return null;
+      return el('div', { class: 'checklists' }, card.checklists.map(checklist => drawChecklist(card, checklist)));
+    }
+    function drawChecklist(card, checklist) {
+      const done = checklist.items.filter(item => item.checked).length, total = checklist.items.length;
+      const percent = total ? Math.round(done * 100 / total) : 0;
+      const hides = hidden.has(checklist.id);
+      const shownItems = hides ? checklist.items.filter(item => !item.checked) : checklist.items;
+      const titleId = `checklist-${checklist.id}`;
+      let title;
+      if (canChange && renamingChecklist?.id === checklist.id) {
+        const input = el('input', { type: 'text', class: 'checklist-title-input', value: renamingChecklist.text, maxlength: '512', dir: 'auto', 'aria-label': t('checklistTitle'), 'data-focus': `rename-${checklist.id}` });
+        let left = false;
+        const finish = keep => {
+          if (left) return;
+          left = true;
+          const name = input.value.replace(/\s+/g, ' ').trim();
+          renamingChecklist = null;
+          if (keep && name && name !== checklist.name) { checklist.name = name; checklistsSave(card, () => `checklists/${checklist.id}`, 'PATCH', { name }); }
+          else drawCard();
+          cardWindow.querySelector(`[data-focus="checklist-${checklist.id}"]`)?.focus();
+        };
+        input.addEventListener('input', () => { if (renamingChecklist) renamingChecklist.text = input.value; });
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); finish(true); }
+          else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
+        title = el('h3', { id: titleId, class: 'checklist-title' }, input);
+      } else {
+        title = el('h3', { id: titleId, class: 'checklist-title', dir: 'auto' }, canChange
+          ? el('button', { type: 'button', class: 'checklist-name', 'data-focus': `checklist-${checklist.id}`, 'aria-label': t('renameChecklist', checklist.name), text: checklist.name,
+            onclick: () => { renamingChecklist = { id: checklist.id, text: checklist.name }; drawCard(); cardWindow.querySelector(`[data-focus="rename-${checklist.id}"]`)?.select(); } })
+          : checklist.name);
+      }
+      const tools = el('div', { class: 'checklist-tools' },
+        done > 0 || hides ? el('button', { type: 'button', 'data-focus': `hide-${checklist.id}`, 'aria-pressed': String(hides),
+          text: hides ? t('showCheckedItems', String(done)) : t('hideCheckedItems'),
+          onclick: () => { if (hides) hidden.delete(checklist.id); else hidden.add(checklist.id); keepHidden(); drawCard(); } }) : null,
+        canChange ? el('button', { type: 'button', 'data-focus': `delete-${checklist.id}`, 'data-anchor': `delete-checklist:${checklist.id}`, 'aria-haspopup': 'dialog',
+          'aria-label': t('deleteChecklistNamed', checklist.name), text: t('deleteChecklist'), onclick: () => openPopover('delete-checklist', checklist.id) }) : null);
+      const head = el('div', { class: 'checklist-head' }, el('span', { class: 'checklist-mark', 'aria-hidden': 'true', text: '☑' }), title, tools);
+      const bar = el('div', { class: `progress${total && done === total ? ' all-done' : ''}` },
+        el('span', { class: 'percent', text: t('percent', String(percent)) }),
+        el('div', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent), 'aria-label': t('checklistProgress', checklist.name) },
+          el('span', { style: `inline-size: ${percent}%` })));
+      const items = el('ol', { class: 'items', 'aria-labelledby': titleId }, shownItems.map(item => drawItem(card, checklist, item)));
+      if (hides && done === total && total) items.append(el('li', { class: 'all-checked', text: t('everyItemChecked') }));
+      const section = el('section', { class: 'checklist', 'data-checklist': checklist.id, 'aria-labelledby': titleId }, head, bar, items, canChange ? drawItemComposer(card, checklist) : null);
+      if (canChange) {
+        // The checklist is dragged by its head, and dropped on another to stand before or after it.
+        head.draggable = !renamingChecklist;
+        head.addEventListener('dragstart', event => { draggedChecklist = checklist.id; draggedItem = null; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', checklist.name); });
+        head.addEventListener('dragend', () => { draggedChecklist = null; });
+        section.addEventListener('dragover', event => { if (draggedChecklist || draggedItem) event.preventDefault(); });
+        section.addEventListener('drop', event => {
+          if (draggedChecklist) {
+            event.preventDefault();
+            const box = section.getBoundingClientRect();
+            const others = card.checklists.filter(one => one.id !== draggedChecklist);
+            const index = others.indexOf(checklist) + (event.clientY > box.top + box.height / 2 ? 1 : 0);
+            moveChecklist(card, draggedChecklist, index);
+            draggedChecklist = null;
+          } else if (draggedItem && event.target.closest('.item') === null) {
+            // Dropped on a checklist but on none of its items: at its end.
+            event.preventDefault();
+            moveItem(card, draggedItem, checklist.id, checklist.items.filter(one => one.id !== draggedItem).length);
+            draggedItem = null;
+          }
+        });
+        head.addEventListener('keydown', event => {
+          if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || event.target.closest('input')) return;
+          event.preventDefault();
+          const index = card.checklists.indexOf(checklist) + (event.key === 'ArrowUp' ? -1 : 1);
+          if (index >= 0 && index < card.checklists.length) moveChecklist(card, checklist.id, index);
+        });
+      }
+      return section;
+    }
+
+    function drawItem(card, checklist, item) {
+      const person = item.member ? personOf(item.member) : null;
+      const overdue = item.due && !item.checked && new Date(item.due) < new Date();
+      let name;
+      if (canChange && editingItem?.id === item.id) {
+        name = el('textarea', { class: 'item-input', rows: '1', dir: 'auto', maxlength: '16384', 'aria-label': t('itemText'), 'data-focus': `edit-${item.id}` });
+        name.value = editingItem.text;
+        let left = false;
+        const finish = keep => {
+          if (left) return;
+          left = true;
+          const text = name.value.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+          editingItem = null;
+          if (keep && text && text !== item.name) { item.name = text; checklistsSave(card, () => `items/${item.id}`, 'PATCH', { name: text }); }
+          else drawCard();
+          cardWindow.querySelector(`[data-focus="item-${item.id}"]`)?.focus();
+        };
+        name.addEventListener('input', () => { if (editingItem) editingItem.text = name.value; });
+        name.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); finish(true); }
+          else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(false); }
+        });
+        name.addEventListener('blur', () => finish(true));
+      } else if (canChange) {
+        name = el('button', { type: 'button', class: 'item-name', dir: 'auto', 'data-focus': `item-${item.id}`, 'aria-label': t('editItem', item.name), text: item.name,
+          onclick: () => { if (item.id.startsWith('pending-')) return; editingItem = { id: item.id, text: item.name }; drawCard(); } });
+      } else name = el('span', { class: 'item-name', dir: 'auto', text: item.name });
+      const tick = el('input', { type: 'checkbox', checked: item.checked, disabled: !canChange, 'data-focus': `tick-${item.id}`, 'aria-label': item.name,
+        onchange: event => { item.checked = event.target.checked; checklistsSave(card, () => `items/${item.id}`, 'PATCH', { checked: item.checked }); } });
+      const due = item.due || canChange ? (canChange
+        ? el('button', { type: 'button', class: `item-due${item.due ? ' set' : ''}${overdue ? ' overdue' : ''}`, 'data-focus': `due-${item.id}`, 'data-anchor': `item-due:${item.id}`, 'aria-haspopup': 'dialog',
+          'aria-label': item.due ? t('itemDueIs', item.name, when(item.due)) : t('itemDue', item.name), text: item.due ? day(item.due) : '◷', onclick: () => openPopover('item-due', item.id) })
+        : el('span', { class: `item-due set${overdue ? ' overdue' : ''}`, title: when(item.due), text: day(item.due) })) : null;
+      const member = person || canChange ? (canChange
+        ? el('button', { type: 'button', class: `face small${person ? '' : ' add'}`, 'data-focus': `member-${item.id}`, 'data-anchor': `item-member:${item.id}`, 'aria-haspopup': 'dialog',
+          'aria-label': person ? t('itemMemberIs', item.name, person.name) : t('itemMember', item.name), title: person?.name, text: person ? initials(person.name) : '+', onclick: () => openPopover('item-member', item.id) })
+        : el('span', { class: 'face small', role: 'img', 'aria-label': person.name, title: person.name, text: initials(person.name) })) : null;
+      const actions = canChange ? el('button', { type: 'button', class: 'item-actions', 'data-focus': `actions-${item.id}`, 'data-anchor': `item-actions:${item.id}`, 'aria-haspopup': 'dialog',
+        'aria-label': t('itemActions', item.name), text: '⋯', onclick: () => openPopover('item-actions', item.id) }) : null;
+      const row = el('li', { class: `item${item.checked ? ' checked' : ''}`, 'data-item': item.id },
+        canChange ? el('span', { class: 'item-handle', 'aria-hidden': 'true', title: t('dragItem'), text: '⋮⋮' }) : null, tick, name, el('span', { class: 'item-tools' }, due, member, actions));
+      if (canChange && !item.id.startsWith('pending-')) {
+        row.draggable = editingItem?.id !== item.id;
+        row.addEventListener('dragstart', event => { if (event.target !== row) return; draggedItem = item.id; draggedChecklist = null; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', item.name); });
+        row.addEventListener('dragend', () => { draggedItem = null; });
+        row.addEventListener('dragover', event => { if (draggedItem) event.preventDefault(); });
+        row.addEventListener('drop', event => {
+          if (!draggedItem) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const box = row.getBoundingClientRect();
+          const others = checklist.items.filter(one => one.id !== draggedItem);
+          moveItem(card, draggedItem, checklist.id, others.indexOf(item) + (event.clientY > box.top + box.height / 2 ? 1 : 0));
+          draggedItem = null;
+        });
+        row.addEventListener('keydown', event => {
+          if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || event.target.closest('textarea')) return;
+          event.preventDefault();
+          // Past the first or last item, an item goes to the end of the checklist before or the start of the one after.
+          const index = checklist.items.indexOf(item) + (event.key === 'ArrowUp' ? -1 : 1);
+          const at = card.checklists.indexOf(checklist);
+          if (index >= 0 && index < checklist.items.length) moveItem(card, item.id, checklist.id, index);
+          else if (index < 0 && at > 0) moveItem(card, item.id, card.checklists[at - 1].id, card.checklists[at - 1].items.length);
+          else if (index >= checklist.items.length && at < card.checklists.length - 1) moveItem(card, item.id, card.checklists[at + 1].id, 0);
+          cardWindow.querySelector(`[data-focus="${event.target.dataset.focus}"]`)?.focus();
+        });
+      }
+      return row;
+    }
+
+    function drawItemComposer(card, checklist) {
+      if (addingItem?.checklist !== checklist.id) {
+        return el('button', { type: 'button', class: 'add-item', 'data-focus': `add-${checklist.id}`, text: t('addItem'),
+          onclick: () => { addingItem = { checklist: checklist.id, text: '' }; drawCard(); cardWindow.querySelector(`[data-focus="new-${checklist.id}"]`)?.focus(); } });
+      }
+      const text = el('textarea', { class: 'item-input', rows: '2', dir: 'auto', maxlength: '16384', placeholder: t('addItemPlaceholder'), 'aria-label': t('addItemPlaceholder'), 'data-focus': `new-${checklist.id}` });
+      text.value = addingItem.text;
+      text.addEventListener('input', () => { if (addingItem) addingItem.text = text.value; });
+      const close = () => { addingItem = null; drawCard(); cardWindow.querySelector(`[data-focus="add-${checklist.id}"]`)?.focus(); };
+      const add = () => {
+        const name = text.value.replace(/\s*[\r\n]+\s*/g, ' ').trim();
+        if (!name) return text.focus();
+        // On the card at once, at the end of its checklist; the composer stays open for the next.
+        const item = { id: `pending-${++pending}`, name, position: undefined, checked: false, member: null, due: null };
+        checklist.items.push(item);
+        addingItem = { checklist: checklist.id, text: '' };
+        checklistsSave(card, () => `checklists/${checklist.id}/items`, 'POST', { name }, { saved: made => { savedAs.set(item.id, made.made.id); item.id = made.made.id; } });
+        cardWindow.querySelector(`[data-focus="new-${checklist.id}"]`)?.focus();
+      };
+      text.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); add(); }
+        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
+      });
+      return el('div', { class: 'item-composer' }, text,
+        el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('addItemButton'), onclick: add }),
+          el('button', { type: 'button', text: t('cancel'), onclick: close })));
+    }
+
+    /** A checklist moved to stand at `index` among the card's others. */
+    function moveChecklist(card, id, index) {
+      const checklist = card.checklists.find(one => one.id === id);
+      if (!checklist || id.startsWith('pending-')) return;
+      const from = card.checklists.indexOf(checklist);
+      if (from === index) return drawCard();
+      card.checklists.splice(from, 1);
+      card.checklists.splice(index, 0, checklist);
+      checklistsSave(card, () => `checklists/${checklist.id}`, 'PATCH', () => {
+        const at = card.checklists.indexOf(checklist);
+        return { position: between(card.checklists[at - 1]?.position, card.checklists[at + 1]?.position) };
+      });
+      say(t('checklistMoved', checklist.name, String(index + 1)));
+    }
+    /** An item moved to stand at `index` in a checklist of its card (its own or another). */
+    function moveItem(card, id, to, index) {
+      const from = card.checklists.find(one => one.items.some(item => item.id === id)), target = card.checklists.find(one => one.id === to);
+      if (!from || !target || target.id.startsWith('pending-')) return;
+      const item = from.items.find(one => one.id === id);
+      if (from === target && from.items.indexOf(item) === index) return drawCard();
+      from.items.splice(from.items.indexOf(item), 1);
+      target.items.splice(index, 0, item);
+      checklistsSave(card, () => `items/${item.id}`, 'PATCH', () => {
+        const at = target.items.indexOf(item);
+        return { checklist: target.id, position: between(target.items[at - 1]?.position, target.items[at + 1]?.position) };
+      });
+      say(t('itemMoved', item.name, target.name, String(index + 1)));
+    }
+
+    /** The popovers of a card's checklists: adding one, deleting one, and an item's member, due date and actions. */
+    function drawChecklistPopover(card, list, shell, close, searchBox, matches) {
+      const checklist = card.checklists.find(one => one.id === popoverFor);
+      const found = card.checklists.flatMap(one => one.items.map(item => ({ checklist: one, item }))).find(one => one.item.id === popoverFor);
+      if (popover === 'checklist') {
+        const name = el('input', { type: 'text', value: t('checklistDefault'), maxlength: '512', dir: 'auto', 'aria-label': t('checklistTitle') });
+        // Every checklist of the board's cards, by its card, to copy items from.
+        const copy = el('select', { 'aria-label': t('copyItemsFrom') }, el('option', { value: '', text: t('copyNone') }),
+          board.lists.flatMap(one => one.cards).filter(one => one.checklists.some(each => !each.id.startsWith('pending-'))).map(one => el('optgroup', { label: one.name },
+            one.checklists.filter(each => !each.id.startsWith('pending-')).map(each => el('option', { value: each.id, text: each.name })))));
+        const add = () => {
+          const named = name.value.replace(/\s+/g, ' ').trim();
+          if (!named) return name.focus();
+          const source = copy.value ? board.lists.flatMap(one => one.cards).flatMap(one => one.checklists).find(one => one.id === copy.value) : null;
+          const made = { id: `pending-${++pending}`, name: named, position: undefined,
+            // Its saved items only, as the server copies; the answer gives them their ids.
+            items: (source?.items ?? []).filter(one => !one.id.startsWith('pending-')).map(one => ({ id: `pending-${++pending}`, name: one.name, position: one.position, checked: false, member: null, due: null })) };
+          const copies = made.items.length;
+          card.checklists.push(made);
+          popover = null; popoverFor = null;
+          // The item composer opens in it, for its first item.
+          addingItem = { checklist: made.id, text: '' };
+          checklistsSave(card, '/checklists', 'POST', source ? { name: named, copyFrom: source.id } : { name: named }, { saved: answer => {
+            if (addingItem?.checklist === made.id) addingItem.checklist = answer.made.id;
+            savedAs.set(made.id, answer.made.id);
+            made.id = answer.made.id;
+            // The copied items as the server made them, in its order: a pending one of the page is not matched by its place.
+            const copied = answer.checklists.find(one => one.id === answer.made.id)?.items ?? [];
+            made.items.slice(0, copies).forEach((one, index) => { if (copied[index]) savedAs.set(one.id, copied[index].id); });
+            made.items.splice(0, copies, ...copied.map(one => ({ ...one })));
+          } });
+          cardWindow.querySelector(`[data-focus="new-${made.id}"]`)?.focus();
+        };
+        name.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); add(); } });
+        queueMicrotask(() => name.select());
+        return shell(t('addChecklist'), el('label', { class: 'field' }, t('checklistTitle'), name), el('label', { class: 'field' }, t('copyItemsFrom'), copy),
+          el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('addChecklistButton'), onclick: add })));
+      }
+      if (popover === 'delete-checklist' && checklist) {
+        const remove = () => {
+          card.checklists.splice(card.checklists.indexOf(checklist), 1);
+          popover = null; popoverFor = null;
+          if (addingItem?.checklist === checklist.id) addingItem = null;
+          checklistsSave(card, () => `checklists/${checklist.id}`, 'DELETE');
+          cardWindow.querySelector('[data-focus="checklist-action"]')?.focus();
+        };
+        return shell(t('deleteChecklistTitle', checklist.name), el('p', { class: 'hint', text: t('deleteChecklistSure') }),
+          el('button', { type: 'button', class: 'danger wide', text: t('deleteChecklist'), onclick: remove }));
+      }
+      if (!found) return null;
+      const { item } = found;
+      if (popover === 'item-member') {
+        const people = board.people.filter(person => matches(person.name));
+        const pick = person => {
+          item.member = item.member === person ? null : person;
+          popover = null; popoverFor = null;
+          checklistsSave(card, () => `items/${item.id}`, 'PATCH', { member: item.member });
+          cardWindow.querySelector(`[data-focus="member-${item.id}"]`)?.focus();
+        };
+        return shell(t('assignItem'), searchBox(t('searchMembers')),
+          people.length ? el('ul', { class: 'picks' }, people.map(person => el('li', {}, el('button', { type: 'button', 'data-focus': `person-${person.id}`, 'aria-pressed': String(item.member === person.id),
+            onclick: () => pick(person.id) }, el('span', { class: 'face', 'aria-hidden': 'true' }, initials(person.name)), el('bdi', { text: person.name }),
+            item.member === person.id ? el('span', { class: 'tick', 'aria-hidden': 'true', text: '✓' }) : null)))) : el('p', { class: 'empty', text: t('noMatches') }),
+          item.member ? el('button', { type: 'button', class: 'wide', text: t('removeItemMember'), onclick: () => pick(item.member) }) : null);
+      }
+      if (popover === 'item-due') {
+        const shownAt = item.due ? new Date(item.due) : (() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0); })();
+        const dueDay = el('input', { type: 'date', value: localDate(shownAt), 'aria-label': t('dueDateDay') });
+        const dueTime = el('input', { type: 'time', value: localTime(shownAt), 'aria-label': t('dueDateTime') });
+        const shown = { day: dueDay.value, time: dueTime.value };
+        const set = due => {
+          item.due = due;
+          popover = null; popoverFor = null;
+          checklistsSave(card, () => `items/${item.id}`, 'PATCH', { due });
+          cardWindow.querySelector(`[data-focus="due-${item.id}"]`)?.focus();
+        };
+        // A date left as it was keeps the instant it has (as the card's Dates form does).
+        const save = () => {
+          if (!dueDay.value) return dueDay.focus();
+          set(item.due && dueDay.value === shown.day && dueTime.value === shown.time ? item.due : new Date(`${dueDay.value}T${dueTime.value || '12:00'}`).toISOString());
+        };
+        return shell(t('itemDueTitle'), el('div', { class: 'row' }, dueDay, dueTime), el('p', { class: 'hint', text: t('itemReminderHint') }),
+          el('div', { class: 'row' }, el('button', { type: 'button', class: 'primary', text: t('save'), onclick: save }),
+            item.due ? el('button', { type: 'button', text: t('remove'), onclick: () => set(null) }) : null));
+      }
+      if (popover === 'item-actions') {
+        const convert = () => {
+          const at = found.checklist.items.indexOf(item);
+          found.checklist.items.splice(at, 1);
+          popover = null; popoverFor = null;
+          // The new card is on its list at once, at its end, with the item's member and due date.
+          const made = { id: `pending-${++pending}`, list: list.id, name: item.name, start: null, due: item.due, complete: false, repeat: null, reminder: null,
+            members: item.member ? [item.member] : [], labels: [], checklists: [] };
+          list.cards.push(made);
+          warnPast(list);
+          checklistsSave(card, () => `items/${item.id}/card`, 'POST', undefined, { saved: answer => { saved(made, answer.made, 'card'); } });
+          say(t('itemConverted', item.name, list.name));
+          cardWindow.querySelector('[data-focus="checklist-action"]')?.focus();
+        };
+        const remove = () => {
+          found.checklist.items.splice(found.checklist.items.indexOf(item), 1);
+          popover = null; popoverFor = null;
+          checklistsSave(card, () => `items/${item.id}`, 'DELETE');
+          cardWindow.querySelector(`[data-focus="add-${found.checklist.id}"], [data-focus="new-${found.checklist.id}"]`)?.focus();
+        };
+        return shell(t('itemActionsTitle'), el('div', { class: 'menu' },
+          el('button', { type: 'button', text: t('convertToCard'), onclick: convert }),
+          el('button', { type: 'button', class: 'danger', text: t('deleteItem'), onclick: remove })));
+      }
+      return null;
+    }
+
     /** Tab and Shift+Tab go round the open card's controls, its open popover's among them: focus does not leave it while it is open. */
     function keepFocusIn(event) {
       const box = cardWindow.querySelector('.card-window');
@@ -1185,7 +1630,7 @@
     function cardKeys(event, card, list) {
       if (event.key === 'Tab') return keepFocusIn(event);
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.key === 'Escape') { event.preventDefault(); if (popover) { popover = null; editing = null; drawCard(); cardWindow.querySelector('.card-window').focus(); } else closeCard(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); if (popover) { popover = null; popoverFor = null; editing = null; drawCard(); cardWindow.querySelector('.card-window').focus(); } else closeCard(); return; }
       if (event.target.closest('input, textarea, select, .popover')) return;
       if (event.key === ' ' && canChange && event.target === event.currentTarget) { event.preventDefault(); toggleMember(card, myself); return; }
       const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1 }[event.key];
