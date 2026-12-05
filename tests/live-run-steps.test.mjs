@@ -117,3 +117,12 @@ test('a live tool search keeps only what it searched for, and a read of tool det
   assert.deepEqual(lines.at(-2).steps,[{tool:'tool_search',preview:'schedule',state:'done'},{tool:'tool_search',preview:null,state:'done'},{tool:'tool_describe',preview:null,state:'done'}]);
  } finally { await fake.close(); }
 });
+
+// #1329: Hermes's label of a call is kept from its start, on the call made now and on the call once it ended, beside its
+// raw preview; a call with none has no label.
+test('a live call keeps Hermes\'s label from its start to its end, and a call with none has none',()=>{
+ const started=withStep(withStep([],{call:'a',tool:'connectors__gmail__send_email',preview:'Hello Mona',state:'started',label:'Gmail · send email'}),{call:'b',tool:'terminal',preview:'whoami',state:'started'});
+ assert.deepEqual(liveView('r',started.slice(0,1)).now,{tool:'connectors__gmail__send_email',preview:'Hello Mona',label:'Gmail · send email'});
+ const ended=withStep(withStep(started,{call:'a',tool:'connectors__gmail__send_email',preview:null,state:'done'}),{call:'b',tool:'terminal',preview:null,state:'failed'});
+ assert.deepEqual(liveView('r',ended).steps,[{tool:'connectors__gmail__send_email',preview:'Hello Mona',state:'done',label:'Gmail · send email'},{tool:'terminal',preview:'whoami',state:'failed'}]);
+});

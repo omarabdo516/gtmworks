@@ -1,0 +1,6 @@
+{
+ "issue": 1329,
+ "date": "2026-12-05",
+ "en": { "title": "An agent's steps read in Hermes's own words", "body": "While an agent works and in its finished reply, a step through a connected app or Hermes's tool bridge now reads as Hermes's own label, such as \"Gmail · send email\"; press it to see the tool and its raw detail, as before." },
+ "ar": { "title": "خطوات الوكيل بقت مكتوبة بكلام هيرمز نفسه", "body": "وإنت شايف الوكيل شغال وفي رده بعد ما يخلص، الخطوة اللي بتعدي على تطبيق متوصل أو على جسر الأدوات بتاع هيرمز بقت بتتقري باسم هيرمز ليها، زي «Gmail · send email»؛ دوس عليها تشوف الأداة وتفاصيلها الخام زي الأول." }
+}

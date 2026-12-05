@@ -25,7 +25,7 @@ export type AnsweredPermission='answered'|'gone'|'unreachable';
 // `routine`: the Routine a create through the Engine's scheduling tool made (#205), its name and schedule as the Engine shows them.
 // `card`: the Card a create through the Engine's Kanban tool made (#844), its task id, its title and the profile it was
 // given to, which only the server reads.
-export type RunStep={tool:string,preview:string|null,state:'started'|'done'|'failed',sandbox?:true,routine?:{name:string,schedule:string},card?:{id:string,title:string,profile:string},signIns?:{app:string,profile:string}[]};
+export type RunStep={tool:string,preview:string|null,state:'started'|'done'|'failed',label?:string,sandbox?:true,routine?:{name:string,schedule:string},card?:{id:string,title:string,profile:string},signIns?:{app:string,profile:string}[]};
 export type SessionTurn={at:number,seconds:number,steps:RunStep[]};
 export type SessionUsage={input:number,output:number};
 export type SessionRead={state:'found',turns:SessionTurn[],usage:SessionUsage|null}|{state:'missing'|'refused'|'unreachable',turns:null,usage:null};
@@ -44,7 +44,7 @@ export type SessionMessage={role:string,content?:unknown,timestamp?:number,tool_
 export type SessionMessagesRead={state:'found',messages:SessionMessage[],prefix:SessionMessage[],suffix:SessionMessage[],more:boolean}|{state:'missing'|'refused'|'unreachable',messages:null,prefix:[],suffix:[],more:false};
 // A Run's tool calls as they happen (#646): each call starting (its id, tool and the Engine's preview) or ending (done or
 // failed, by the same id, or none when the Engine gave it none), a loss when older events are gone, and one end last.
-export type RunStepEvent={seq:number,step:{call:string|null,tool:string,preview:string|null,state:'started'|'done'|'failed'}};
+export type RunStepEvent={seq:number,step:{call:string|null,tool:string,preview:string|null,state:'started'|'done'|'failed',label?:string}};
 // A piece of the reply as it is written (#876), read beside the steps.
 export type RunDeltaEvent={seq:number,delta:string};
 export type RunEvent=RunStepEvent|RunDeltaEvent|{lost:true}|{end:'ended'|'closed'|'gone'|'unreachable',failure?:string,paused?:true};

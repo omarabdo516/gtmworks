@@ -55,7 +55,7 @@ The one chat every Member who may talk to an Agent reads and writes in, above th
 _Avoid_: group chat, bot chat (that is the Engine's own name for it)
 
 **Step / خطوة**:
-One tool call an Agent's Run or Turn made, listed under the sender line of the reply it belongs to: the tool's name, the Engine's own preview of the call (left out when it holds a path, a key or the Engine's name), and whether the call ended ("Done") or failed ("Skipped"). While the Run works its Steps arrive live from the Run's own events, and while a Turn on the Engine's socket works, from the socket gtmworks holds; afterwards they are the tool calls the session holds beside that reply. gtmworks writes no step of its own and stores none (ADR 0017, ADR 0030).
+One tool call an Agent's Run or Turn made, listed under the sender line of the reply it belongs to: Hermes's own label of the call where Hermes gives one (a connected app's call, a call through its tool bridge), in Hermes's own words, which pressing opens to the raw detail beneath; otherwise the tool's name and the Engine's own preview of the call (left out when it holds a path, a key or the Engine's name); and whether the call ended ("Done") or failed ("Skipped"). While the Run works its Steps arrive live from the Run's own events, and while a Turn on the Engine's socket works, from the socket gtmworks holds; afterwards they are the tool calls the session holds beside that reply. gtmworks writes no step of its own and stores none (ADR 0017, ADR 0030).
 _Avoid_: action, task, activity
 
 **Turn / جولة**:

@@ -9,7 +9,7 @@
 import { useState, type ReactNode } from 'react';
 import { AgentFace } from '@/components/agent-face';
 import { useAgentState } from '@/app/sidebar-live';
-import { StepsList, stepName, type StepsBidiText, type StepsText } from '@/app/run-steps';
+import { StepsList, rawLine, type StepsBidiText, type StepsText } from '@/app/run-steps';
 import type { LiveView } from '@/lib/live-steps.mjs';
 import { anyAgent, takeFileTags } from '@/lib/media-tags.mjs';
 import { AgentBubble } from '@/app/agent-reply';
@@ -51,13 +51,15 @@ export function WorkingLine({view,writing,working,agent,face,c,cb}:{view:LiveVie
  return <ActivityLine view={view??beforeTheRun} writing={writing} working={working} agent={agent} face={face} c={c} cb={cb}/>;
 }
 
-// The live line (design-reference: .activity): the working dot, the Agent's face and name, then its step now: the tool
-// and the Engine's preview as the steps list reads them, "Writing the reply" between calls and after the last one, and
+// The live line (design-reference: .activity): the working dot, the Agent's face and name, then its step now as the steps
+// list reads it (Hermes's label of the call, or the tool and the Engine's preview), "Writing the reply" between calls and
+// after the last one, and
 // "Thinking" before the first. Each new step rises in and breathes (`is-swap`); the first does not rise.
 function ActivityLine({view,writing,working,agent,face,c,cb}:{view:LiveView,writing?:boolean,working?:ReactNode,agent:string,face:string,c:StepsText,cb:StepsBidiText}) {
  const now=view.now;
- const said=now?(now.preview?cb('stepLine',stepName(now.tool,c),now.preview):[<bdi key="tool">{stepName(now.tool,c)}</bdi>]):[c(view.steps.length||writing?'activityWriting':'activityThinking')];
- const key=now?`${view.steps.length}:${now.tool}:${now.preview??''}`:`${view.steps.length}:none`;
+ // Hermes's own label of the call where it gave one (#1329), its raw line otherwise; opening it is the steps list's.
+ const said=now?(now.label?[<bdi key="tool">{now.label}</bdi>]:rawLine(now,c,cb)):[c(view.steps.length||writing?'activityWriting':'activityThinking')];
+ const key=now?`${view.steps.length}:${now.tool}:${now.label??now.preview??''}`:`${view.steps.length}:none`;
  const [first]=useState(key);
  return <p className="activity convo-status" role="status" aria-live="polite" data-live>
   <span className="dot dot--working" aria-hidden="true"/><span aria-hidden="true"><AgentFace agent={face} size={16}/></span>

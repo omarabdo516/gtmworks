@@ -144,3 +144,36 @@ test('the steps rise and their checks draw only for the moment after the list op
  await expect.element(button).toHaveAttribute('aria-expanded', 'true');
  expect(list.classList.contains('is-just'), 'opened again').toBe(true);
 });
+
+// #1329: a call Hermes labelled reads as its label, in Hermes's own words in either interface; pressing it shows the raw
+// detail beneath (the tool and the Engine's preview, the line a call with no label reads as), and pressing again folds
+// it. A call with no label is its raw line, as before, with nothing to press. Its state stays as it was.
+test.each(['en', 'ar'] as const)('in the %s interface, a labelled step reads Hermes\'s label and opens to its raw detail', async language => {
+ const labelled: RunStep[] = [
+  { tool: 'connectors__gmail__send_email', preview: 'Hello Mona', state: 'done', label: 'Gmail · send email' },
+  { tool: 'web_search', preview: 'Excel courses', state: 'failed', label: 'يدوّر في الويب' },
+  { tool: 'terminal', preview: 'whoami + 2 commands', state: 'done' },
+ ];
+ const screen = await drawn(language, { list: labelled, seconds: 41 });
+ await screen.getByRole('button', { expanded: false }).click();
+ const lines = [...document.querySelectorAll('.steps__list .step')];
+ const raw = (item: Element) => item.querySelector<HTMLElement>('.step__raw');
+ expect(lines.map(item => item.querySelector('.step__open')?.textContent ?? null)).toEqual(['Gmail · send email', 'يدوّر في الويب', null]);
+ expect(lines.map(item => raw(item)?.hidden ?? null)).toEqual([true, true, null]);
+ expect(lines[2].querySelector('.step__label')?.textContent).toBe('terminal · whoami + 2 commands');
+ expect(lines.map(item => item.querySelector('.step__state')?.textContent)).toEqual([words[language].done, words[language].skipped, words[language].done]);
+ const open = screen.getByRole('button', { name: 'Gmail · send email', exact: true });
+ await expect.element(open).toHaveAttribute('aria-expanded', 'false');
+ await open.click();
+ await expect.element(open).toHaveAttribute('aria-expanded', 'true');
+ expect(raw(lines[0])?.hidden).toBe(false);
+ expect(raw(lines[0])?.textContent).toBe('connectors__gmail__send_email · Hello Mona');
+ expect(document.getElementById(open.element().getAttribute('aria-controls') ?? '')).toBe(raw(lines[0]));
+ expect(raw(lines[1])?.hidden, 'the others stay folded').toBe(true);
+ await userEvent.keyboard('{Enter}');
+ await expect.element(open).toHaveAttribute('aria-expanded', 'false');
+ expect(raw(lines[0])?.hidden).toBe(true);
+ // The label is the step's line, drawn as a name is: no button look of its own.
+ const button = getComputedStyle(open.element());
+ expect([button.borderTopWidth, button.paddingTop, button.backgroundColor]).toEqual(['0px', '0px', 'rgba(0, 0, 0, 0)']);
+});

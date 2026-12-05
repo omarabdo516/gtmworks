@@ -41,6 +41,27 @@ function pythonJson(value) {
  if(value&&typeof value==='object') return `{${Object.entries(value).map(([key,item])=>`${JSON.stringify(key)}: ${pythonJson(item)}`).join(', ')}}`;
  return JSON.stringify(value??null);
 }
+// Hermes's labels of a call (#1329; v0.23.0 tools/tool_labels.py labels_for_call, ToolLabel.as_payload), sent as `labels`
+// on its Step events: a built-in tool called directly has none; a tool a test gives a `label` (a connected app's) its
+// label; the bridge's tool_call one for each call it carries, in order, a built-in tool's its name in words as Hermes's
+// app_title words a tool with no verb.
+const titled=name=>name.split(/[-_\s]+/).filter(Boolean).map(word=>word[0].toUpperCase()+word.slice(1)).join(' ');
+const labelPayload=({kind='tool',app,action='',name,preview=''})=>({kind,app,action,emoji:'⚡',text:action?`${app} · ${action}`:app,name,preview});
+export function labelsOf(tools,name,args) {
+ if(name==='tool_search') { const queries=typeof args?.queries==='string'?[args.queries]:args?.queries; return [labelPayload({app:'Searching tools',action:Array.isArray(queries)?String(queries.find(query=>String(query??'').trim())??''):'',name})]; }
+ if(name==='tool_describe') { const names=typeof args?.names==='string'?[args.names]:args?.names; const count=Array.isArray(names)?names.length:0; return [labelPayload({app:'Reading tool details',action:`${count} tool${count===1?'':'s'}`,name})]; }
+ if(name!=='tool_call') { const label=labelOf(tools,name,args); return label?[label]:[]; }
+ return (Array.isArray(args?.calls)?args.calls:[args]).map(entry=>{
+  const inner=typeof entry?.name==='string'?entry.name:'';
+  return labelOf(tools,inner,entry?.arguments)??labelPayload({app:titled(inner)||'Unnamed call',name:inner,preview:typeof entry?.arguments?.preview==='string'?entry.arguments.preview:''});
+ });
+}
+// A connected app's call (connectors__<app>__<action>) is labelled by its name; a tool a test gives a `label` by it.
+function labelOf(tools,name,args) {
+ const given=tools.get(name)?.label?.(args); if(given) return labelPayload({...given,name});
+ const connector=/^connectors__([a-z0-9-]+)__(\w+)$/.exec(name);
+ return connector?labelPayload({kind:'connector',app:titled(connector[1]),action:connector[2].replaceAll('_',' '),name,preview:typeof args?.preview==='string'?args.preview:''}):null;
+}
 // The fake model's reading of a turn's text (engine-stack/fake-model.mjs).
 function planOf(text) {
  const lines=String(text).split('\n');
@@ -48,8 +69,9 @@ function planOf(text) {
   const rest=line.slice(5); const space=rest.indexOf(' ');
   const name=space<0?rest:rest.slice(0,space);
   let args={}; try { args=space<0?{}:JSON.parse(rest.slice(space+1)); } catch { args={}; }
-  // Hermes's tool_call runs the tool it names (the probe calls its guarded tool through it).
-  return name==='tool_call'&&typeof args?.name==='string'?{name:args.name,args:args.arguments??{}}:{name,args};
+  // Hermes's tool_call runs the tool it names (the probe calls its guarded tool through it); one that carries `calls[]`
+  // stays the bridge's own call, whose Step events and session row name tool_call (#1329).
+  return name==='tool_call'&&!Array.isArray(args?.calls)&&typeof args?.name==='string'?{name:args.name,args:args.arguments??{}}:{name,args};
  });
  return {held:lines.some(line=>line.startsWith('DELAY ')),calls,reply:lines.find(line=>line.startsWith('REPLY '))?.slice(6)||'fake reply'};
 }
@@ -70,7 +92,8 @@ export function chatSocket(settings,engine) {
   held:/** @type {Map<string,()=>void>} */(new Map()),
   // Tools a test gives the Engine (`skills_list` is its own): name → {approval?: (args)=>{command,description,pattern_key},
   // run:(args,{stored,live})=>answer}. An approval-asking tool stands for a plugin's pre_tool_call hook (line 4.1).
-  tools:/** @type {Map<string,{approval?:(args:any)=>{command:string,description:string,pattern_key:string},run:(args:any,session:{stored:string,live:string})=>any}>} */(new Map()),
+  // `label`: Hermes's label of a call to it, as a connected app's is (#1329): {kind, app, action, preview}.
+  tools:/** @type {Map<string,{approval?:(args:any)=>{command:string,description:string,pattern_key:string},label?:(args:any)=>any,run:(args:any,session:{stored:string,live:string})=>any}>} */(new Map()),
   commands:[...knownCommands],
   // How long an approval waits (approvals.timeout); a test shortens it.
   approvalTimeout:300000,
@@ -147,6 +170,12 @@ export function chatSocket(settings,engine) {
 
  // One tool call of a turn, with the approval its gate asks first. Answers {answer} or {stopped}.
  async function runTool(chat,name,args) {
+  // The bridge runs each call it carries; one answers with that call's own answer, several with each in order.
+  if(name==='tool_call'&&Array.isArray(args?.calls)) {
+   const answers=[];
+   for(const entry of args.calls) { const ran=await runTool(chat,String(entry?.name??''),entry?.arguments??{}); if(ran.stopped) return ran; answers.push(ran.answer); }
+   return {answer:answers.length===1?answers[0]:{results:answers.map((response,index)=>response?.error?{index,error:response.error}:{index,response})}};
+  }
   if(name==='skills_list') { const skills=engine.skillsOf(chat.profile); return {answer:{success:true,skills:skills.map(skill=>({name:skill})),count:skills.length}}; }
   if(name==='clarify') {
    const qid=hex(8); const question=String(args.question??''); const choices=Array.isArray(args.choices)?args.choices:[];
@@ -190,13 +219,14 @@ export function chatSocket(settings,engine) {
    for(const call of plan.calls) {
     const id=`call_${hex(12)}`; const started=Date.now();
     emit(chat,'tool.generating',{name:call.name});
-    emit(chat,'tool.start',{tool_id:id,name:call.name,context:'',args:call.args});
+    const labels=labelsOf(state.tools,call.name,call.args);
+    emit(chat,'tool.start',{tool_id:id,name:call.name,context:call.args?.context??'',...(labels.length?{labels}:{}),args:call.args});
     push(chat,{role:'assistant',content:'',tool_calls:[{id,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args)}}],finish_reason:'tool_calls'});
     const ran=await runTool(chat,call.name,call.args);
     if(ran.stopped) break;
     stepped++; chat.calls++;
     push(chat,{role:'tool',tool_call_id:id,tool_name:call.name,content:pythonJson(ran.answer)});
-    emit(chat,'tool.complete',{tool_id:id,name:call.name,args:call.args,duration_s:(Date.now()-started)/1000,result:ran.answer});
+    emit(chat,'tool.complete',{tool_id:id,name:call.name,args:call.args,...(labels.length?{labels}:{}),duration_s:(Date.now()-started)/1000,result:ran.answer});
     emit(chat,'session.usage',{usage:usageOf(chat)});
     const steer=chat.steers.shift();
     if(steer!==undefined) { push(chat,{role:'user',content:steer,display_kind:'steer'}); reply=planOf(steer).reply; break; }

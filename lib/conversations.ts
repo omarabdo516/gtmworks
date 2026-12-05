@@ -24,7 +24,7 @@ export type LeadCard={kind:'made',agent:MadeAgent}|{kind:'reply',card:ReplyCard}
 export type RunStepCard={id:string,title:string,agent:{id:string,name:string,face:string}|null};
 // An App the main Agent gave an Agent that waits for the Administrator's sign-in for that Agent (#1135).
 export type RunStepSignIn={app:string,agent:{id:string,name:string}};
-export type RunStep={tool:string,preview:string|null,state:'started'|'done'|'failed',sandbox?:true,routine?:{name:string,schedule:string},card?:RunStepCard,signIns?:RunStepSignIn[]};
+export type RunStep={tool:string,preview:string|null,state:'started'|'done'|'failed',label?:string,sandbox?:true,routine?:{name:string,schedule:string},card?:RunStepCard,signIns?:RunStepSignIn[]};
 export type RunSteps={list:RunStep[],seconds:number|null};
 // A file a person sent with a message (#155; design-reference: filesHTML), or an Agent handed over in its reply (#708):
 // its name, the id its own route serves it by, and whether it is a raster image the page draws as a thumbnail.

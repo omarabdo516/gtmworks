@@ -1351,6 +1351,17 @@ dialog.gw.modal:not([open]) { display: none; }
 .gw .step__dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--gw-text-1); margin-inline-start: -15.5px; box-shadow: 0 0 0 2px var(--gw-bg-chrome); }
 .gw .step--skipped .step__dot { background: var(--gw-bg-chrome); box-shadow: inset 0 0 0 1.5px var(--gw-text-3), 0 0 0 2px var(--gw-bg-chrome); }
 .gw .step__label { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+/* A step Hermes labelled (#1329): its label is the line, as a step's name is, and pressing it shows the raw detail
+   beneath, in the quieter colour of the step's state. */
+.gw .step__open {
+  display: inline; min-height: 0; padding: 0; border: 0; border-radius: 0; background: none; font: inherit; color: inherit;
+  text-align: start; overflow-wrap: anywhere;
+}
+@media (hover: hover) { .gw .step__open:hover { background: none; } }
+/* DESIGN.md's touch target: a labelled step is pressed at 44px on a phone, as an inline text button is (.lhead .link-btn). */
+@media (max-width: 767px) { .gw .step__open { display: inline-flex; align-items: center; min-height: 44px; } }
+.gw .step__raw { display: block; color: var(--gw-text-3); }
+.gw .step__raw[hidden] { display: none; }
 .gw .step__state { display: inline-flex; align-items: center; gap: 3px; font-size: var(--gw-fs-xs); color: var(--gw-text-3); flex: none; }
 .gw .step__ck { width: 12px; height: 12px; }
 .gw .steps__list.is-just .step { animation: gw-rise 240ms var(--gw-ease-out) both; animation-delay: calc(var(--i, 0) * 45ms); }

@@ -73,6 +73,17 @@ test.each([
  expect(document.querySelector('[data-author="agent"]')?.classList.contains('msg-in')).toBe(false);
 });
 
+// #1329: the step now reads Hermes's own label of its call when it gave one; a call with none reads its raw line.
+test('the live line reads Hermes\'s label of the call made now, and the raw line of a call it gave none', async () => {
+ const labelled = { tool: 'connectors__gmail__send_email', preview: 'Hello Mona', label: 'Gmail · send email' };
+ const screen = await render(chat('ar', working, run([], labelled)));
+ await expect.poll(() => step()?.textContent).toBe('Gmail · send email…');
+ await screen.rerender(chat('ar', working, run([{ ...labelled, state: 'done' }], { tool: 'terminal', preview: 'whoami' })));
+ await expect.poll(() => step()?.textContent).toBe('terminal · whoami…');
+ await screen.getByRole('button', { name: 'استخدم 1 أداة', exact: true }).click();
+ expect(live()?.querySelector('.step__open')?.textContent).toBe('Gmail · send email');
+});
+
 test('a reader who opens the chat mid-Run sees the step now and the steps so far at once, not an empty line', async () => {
  const screen = await render(chat('en', working, run([found, { tool: 'ga4', preview: null, state: 'failed' }], { tool: 'sheets', preview: 'budget split over 30 days' })));
  await expect.poll(() => step()?.textContent).toBe('sheets · budget split over 30 days…');

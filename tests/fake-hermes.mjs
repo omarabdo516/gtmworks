@@ -6,7 +6,7 @@ import { load } from 'js-yaml';
 import { noteRoute } from './engine-routes.mjs';
 import { managedPlatforms, managedToolsets, noAgentGets } from '../lib/agent-toolsets.mjs';
 import { sharedSkillNames } from '../lib/shared-skills.mjs';
-import { chatSocket } from './fake-hermes-socket.mjs';
+import { chatSocket, labelsOf } from './fake-hermes-socket.mjs';
 // #422: the pinned release's line for a Run on an Engine with no model provider (api_server_runs.py, the provider-auth
 // failure's user_text around AuthError no_provider_configured in hermes_cli/auth.py).
 // The Engine's own row that closes a lost turn once it is discarded (agent/turn_failure_copy.py PARTIAL_FAILED_TURN_NOTICE,
@@ -2042,6 +2042,19 @@ export async function fakeHermes({port=0,managementPort=0,host='127.0.0.1'}={}) 
     // `inline_images=false` writes a message's parts as one text, each image an `[image]` line (#880,
     // tui_gateway/session_history.py _coerce_message_text with image_urls=False); the default inlines them.
     if(url.searchParams.get('inline_images')==='false') page=page.map(message=>Array.isArray(message.content)?{...message,content:message.content.map(part=>part?.type==='text'?part.text:['image_url','input_image','image'].includes(part?.type)?'\n[image]':`\n[${part?.type}]`).join('')}:message);
+    // Each bridge call's labels, by its id (#1329; hermes_cli/web_routers/sessions.py _with_tool_call_labels): only
+    // tool_call, tool_search and tool_describe are labelled in a read.
+    // A row a test stored with its labels keeps them.
+    page=page.map(message=>{
+     if(message.tool_call_labels) return message;
+     const labels=Object.fromEntries((Array.isArray(message.tool_calls)?message.tool_calls:[]).flatMap(call=>{
+      const name=call?.function?.name; if(!['tool_call','tool_search','tool_describe'].includes(name)||!call.id) return [];
+      let args={}; try { args=JSON.parse(call.function.arguments||'{}'); } catch { args={}; }
+      const given=labelsOf(settings.chat?.tools??new Map(),name,args&&typeof args==='object'?args:{});
+      return given.length?[[call.id,given]]:[];
+     }));
+     return Object.keys(labels).length?{...message,tool_call_labels:labels}:message;
+    });
     return send(response,200,{session_id:id,profile:found.profile,messages:page,pagination:{limit,offset,order:latest?'latest':'oldest',returned:page.length}});
    }
    // A profile's usage over the last `days` (#347): the sums of its sessions started since then, null with none, as

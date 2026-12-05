@@ -170,8 +170,9 @@ test('a turn\'s call through tool_call is drawn as the call inside it, and the R
    result(1003,'b2','cronjob_manage',{success:true,job_id:'a1b2c3d4e5f6',name:'Excel reminder',schedule:'0 9 * * 3'}),
    replied(1004,'Done.')]});
   const read=await engineFor(connection(fake)).session('session-b');
-  assert.deepEqual(read.turns[0].steps,[{tool:'gtmworks_make_agent',preview:'Wednesday Reminder',state:'done'},
-   {tool:'cronjob_manage',preview:'Excel reminder',state:'done',routine:{name:'Excel reminder',schedule:'0 9 * * 3'}}]);
+  // Each carries Hermes's label of it from the read (#1329), the fake's words for a tool with no verb.
+  assert.deepEqual(read.turns[0].steps,[{tool:'gtmworks_make_agent',preview:'Wednesday Reminder',state:'done',label:'Gtmworks Make Agent'},
+   {tool:'cronjob_manage',preview:'Excel reminder',state:'done',label:'Cronjob Manage',routine:{name:'Excel reminder',schedule:'0 9 * * 3'}}]);
  } finally { await fake.close(); }
 });
 
@@ -255,5 +256,32 @@ test('a terminal call the bridge refused reads failed',async()=>{
    replied(1004,'Done.')]});
   const read=await engineFor(connection(fake)).session('session-bt');
   assert.deepEqual(read.turns[0].steps.map(step=>[step.tool,step.state]),[['terminal','failed'],['terminal','done']]);
+ } finally { await fake.close(); }
+});
+
+// #1329: a finished step reads Hermes's own label of its call where the session's read carries one
+// (hermes_cli/web_routers/sessions.py _with_tool_call_labels: each bridge call's labels by its id, one for each call it
+// carries in order). A direct call's read carries none, so it keeps its name; a label that names another tool is not taken.
+test('a finished step carries Hermes\'s label from the read, a direct call none, and its raw preview stays',async()=>{
+ const fake=await fakeHermes();
+ try {
+  fake.settings.sessions.set('session-lb',{profile,messages:[
+   user(1000,'Mail them and look'),
+   asked(1001,[call('l1','tool_call',{calls:[{name:'connectors__gmail__send_email',arguments:{preview:'Hello Mona'}},{name:'web_search',arguments:{query:'Excel courses'}}]}),
+    call('l2','terminal',{command:'whoami'}),call('l3','tool_search',{queries:['schedule']})]),
+   result(1002,'l1','tool_call',{results:[{index:0,response:{id:'m-1'}},{index:1,response:{results:[]}}]}),
+   result(1003,'l2','terminal',{output:'hermes',exit_code:0}),
+   result(1004,'l3','tool_search',{tools:[]}),
+   replied(1005,'Done.')]});
+  const read=await engineFor(connection(fake)).session('session-lb');
+  assert.deepEqual(read.turns[0].steps.map(step=>[step.tool,step.label??null,step.preview,step.state]),[
+   ['connectors__gmail__send_email','Gmail · send email',null,'done'],['web_search','Web Search','Excel courses','done'],
+   ['terminal',null,'whoami','done'],['tool_search','Searching tools · schedule','schedule','done']]);
+  // A read whose labels do not line up with the calls it carries labels none of them.
+  fake.settings.sessions.set('session-lm',{profile,messages:[user(1000,'Look'),asked(1001,[call('m1','tool_call',{calls:[{name:'web_search',arguments:{query:'a'}}]})]),replied(1002,'Done.')]});
+  const projected=fake.settings.sessions.get('session-lm');
+  projected.messages[1]={...projected.messages[1],tool_call_labels:{m1:[{text:'Reading a file',name:'read_file'}]}};
+  const mismatched=await engineFor(connection(fake)).session('session-lm');
+  assert.equal(mismatched.turns[0].steps[0].label,undefined);
  } finally { await fake.close(); }
 });
