@@ -17,40 +17,32 @@ function checkApp(app, what = 'app') {
  if (!appPattern.test(app || '')) throw new Error(`The ${what} image must be a reference with a sha256 digest: ${app}`);
 }
 
-// The Plan board Add-on (#1366, ADR 0045) is built from its own folder by a source install, and has no published image
-// yet: a release leaves its service and the app's address of it out, so its gate answers the missing page there. Its
-// registry and release tag are Omar's to set up (ASK-HERMES on #1366); once they are, its image is pinned here as the
-// app's is.
-const addonService = /^  plan-board:\s*$/;
-const addonAddress = /^\s*PLAN_BOARD_ADDRESS:/;
-/** The compose file's lines without the Add-on's service block. @param {string[]} lines */
-function withoutAddon(lines) {
- const start = lines.findIndex(line => addonService.test(line));
- if (start < 0) return lines;
- let end = start + 1;
- while (end < lines.length && (lines[end].trim() === '' || /^ {3,}/.test(lines[end]))) end++;
- // The comment lines just above the service are its own.
- let from = start;
- while (from > 0 && /^  #/.test(lines[from - 1])) from--;
- return [...lines.slice(0, from), ...lines.slice(end)];
-}
+// The Plan board Add-on (#1366, ADR 0045) is built from its own folder by a source install. A release runs the image its
+// own release tag published instead (#1546, plan-board-vX.Y.Z), which the release workflow pins by digest: the version is
+// the one gtmworks's catalogue offers (lib/addons.mjs), and the workflow refuses a release whose version is unpublished.
+const localAddon = /^gtmworks-plan-board-local:/;
+const builds = new Set(['.', 'addons/plan-board']);
 
-export function releaseCompose(text, app) {
+export function releaseCompose(text, app, planBoard) {
  checkApp(app);
- let apps = 0;
- const lines = withoutAddon(text.split('\n')).filter(line => !addonAddress.test(line)).flatMap(line => {
+ checkApp(planBoard, 'Plan board Add-on');
+ let apps = 0, addons = 0;
+ const lines = text.split('\n').flatMap(line => {
   if (/^\s*build:/.test(line)) {
-   if (!/^\s*build: \.\s*$/.test(line)) throw new Error(`Unexpected build line in the install compose file: ${line.trim()}`);
+   const context = /^\s*build: (\S+)\s*$/.exec(line)?.[1];
+   if (!builds.has(context)) throw new Error(`Unexpected build line in the install compose file: ${line.trim()}`);
    return [];
   }
   const match = imageLine.exec(line);
   if (!match) return [line];
   const [, prefix, image] = match;
   if (localApp.test(image)) { apps++; return [`${prefix}${app}`]; }
+  if (localAddon.test(image)) { addons++; return [`${prefix}${planBoard}`]; }
   if (!pinnedPattern.test(image)) throw new Error(`${image} is not pinned to a reviewed tag@sha256 digest in docker-compose.install.yml`);
   return [line];
  });
  if (apps === 0) throw new Error('The install compose file names no gtmworks app image.');
+ if (addons !== 1) throw new Error(`The install compose file must name the Plan board Add-on's image once (found ${addons}).`);
  return lines.join('\n');
 }
 
@@ -79,8 +71,8 @@ export function releaseEngineTemplate(text) {
 // install image carries lib/ whole at /app/install/lib, which the installer copies into the install folder.
 const engineBeside = ['scripts/engine-managed.yml', 'scripts/engine-managed.env', 'scripts/engine-listener-address.py', 'scripts/engine-listener-address.sh', 'scripts/engine-ssh-sync-files.sh', 'scripts/engine-codex-accounts.sh', 'scripts/engine-pool-order.sh', 'scripts/engine-dashboard-theme.yaml', 'scripts/engine-dashboard-theme.sh'];
 
-export function writeReleaseAssets(app, directory, sandbox) {
- const compose = releaseCompose(readFileSync('docker-compose.install.yml', 'utf8'), app);
+export function writeReleaseAssets(app, directory, sandbox, planBoard) {
+ const compose = releaseCompose(readFileSync('docker-compose.install.yml', 'utf8'), app, planBoard);
  const installer = releaseInstaller(readFileSync('scripts/install.sh', 'utf8'), app, sandbox);
  releaseEngineTemplate(readFileSync('scripts/engine-template.yml', 'utf8'));
  for (const file of engineBeside) {
@@ -91,19 +83,20 @@ export function writeReleaseAssets(app, directory, sandbox) {
  writeFileSync(join(directory, 'install.sh'), installer);
 }
 
-// The sandbox image a main image was built with, which the release workflow writes beside its release sources
-// (Dockerfile, /app/release-source/sandbox-image). Named on the command line it is that one; left out, the image's own is
-// used, so a gtmworks command from before the work sandbox, which names two arguments, still writes a main build's files.
-export function ownSandbox(file = 'sandbox-image') {
+// The sandbox image and the Plan board Add-on's image a main image was built with, which the release workflow writes
+// beside its release sources (Dockerfile, /app/release-source/sandbox-image and plan-board-image). Named on the command
+// line each is that one; left out, the image's own is used, so the two arguments get.sh passes write a main build's files.
+export function ownImage(file) {
  return existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
- const [app, directory, named, ...rest] = process.argv.slice(2);
- const sandbox = named || ownSandbox();
- if (!app || !directory || !sandbox || rest.length) {
-  console.error('usage: node scripts/release-assets.mjs <image>:<tag>@sha256:<digest> <directory> [<sandbox-image>:<tag>@sha256:<digest>]');
+ const [app, directory, named, namedAddon, ...rest] = process.argv.slice(2);
+ const sandbox = named || ownImage('sandbox-image');
+ const planBoard = namedAddon || ownImage('plan-board-image');
+ if (!app || !directory || !sandbox || !planBoard || rest.length) {
+  console.error('usage: node scripts/release-assets.mjs <image>:<tag>@sha256:<digest> <directory> [<sandbox-image>:<tag>@sha256:<digest> [<plan-board-image>:<tag>@sha256:<digest>]]');
   process.exit(2);
  }
- writeReleaseAssets(app, directory, sandbox);
+ writeReleaseAssets(app, directory, sandbox, planBoard);
 }

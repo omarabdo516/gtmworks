@@ -8,12 +8,15 @@ import { load } from 'js-yaml';
 import { releaseCompose, releaseInstaller, writeReleaseAssets } from '../scripts/release-assets.mjs';
 import { installJob } from './install-job.mjs';
 import { repository } from '../lib/repository.mjs';
+import { addonCatalogue } from '../lib/addons.mjs';
 
 // Every release publishes one tested image and a GitHub Release whose compose file and install script are all an
 // install needs (#49). The source install keeps building from a checkout until a later ticket switches it.
 const app=`ghcr.io/${repository}:1.2.3@sha256:`+'a'.repeat(64);
 // The work sandbox image every Company's sandbox runs (#392): a second image of the same release, pinned the same way.
 const sandbox=`ghcr.io/${repository}-sandbox:1.2.3@sha256:`+'b'.repeat(64);
+// The Plan board Add-on's image (#1546): published by its own release tag, under its own version, pinned the same way.
+const planBoard=`ghcr.io/${repository}-plan-board:0.1.0@sha256:`+'c'.repeat(64);
 const sourceCompose=readFileSync('docker-compose.install.yml','utf8');
 const sourceInstaller=readFileSync('scripts/install.sh','utf8');
 const pinnedImages=load(sourceCompose).services;
@@ -49,48 +52,56 @@ test('the Dockerfile pins every external base image to a reviewed multi-platform
 
 test('a release refuses an upstream image the source compose file does not pin, and never resolves a tag', () => {
  const compose='services:\n  web:\n    image: gtmworks-local:237\n  auth:\n    image: supabase/gotrue:v2.197.0\n';
- assert.throws(()=>releaseCompose(compose,app),/supabase\/gotrue:v2\.197\.0 is not pinned/);
- assert.throws(()=>releaseCompose(compose.replace('v2.197.0','v2.197.0@sha256:short'),app),/supabase\/gotrue:v2\.197\.0@sha256:short is not pinned/);
+ assert.throws(()=>releaseCompose(compose,app,planBoard),/supabase\/gotrue:v2\.197\.0 is not pinned/);
+ assert.throws(()=>releaseCompose(compose.replace('v2.197.0','v2.197.0@sha256:short'),app,planBoard),/supabase\/gotrue:v2\.197\.0@sha256:short is not pinned/);
  // Neither the release workflow nor CI may turn a tag into a digest when it writes the release files.
  assert.doesNotMatch(readFileSync('scripts/release-assets.mjs','utf8'),/imagetools|RepoDigests|child_process/);
  assert.doesNotMatch(readFileSync('.github/workflows/ci.yml','utf8'),/--local-digests/);
 });
 
-test('the release compose file pins every image by digest and runs the released app image', () => {
- const text=releaseCompose(sourceCompose,app);
+test('the release compose file pins every image by digest and runs the released app image and the Plan board Add-on', () => {
+ const text=releaseCompose(sourceCompose,app,planBoard);
  const images=text.split('\n').filter(line=>/^\s*image:/.test(line));
- // The Plan board Add-on (#1366) has no published image yet: a release leaves its service and the app's address of it
- // out, and the app's gate answers the missing page.
- assert.equal(images.length,Object.keys(pinnedImages).length-1);
+ assert.equal(images.length,Object.keys(pinnedImages).length);
  for(const line of images) assert.match(line,/@sha256:[a-f0-9]{64}$/,line);
+ assert.doesNotMatch(text,/^\s*build:/m,'a release builds nothing');
  const yaml=load(text);
  assert.equal(yaml.services.web.image,app);
  assert.equal(yaml.services.worker.image,app);
  assert.equal(yaml.services.web.build,undefined);
+ // The Plan board Add-on (#1546): its service runs the published image, pinned by digest, and the app's gate keeps its
+ // address of it, so the Plan board opens on a release install as on a source install.
+ assert.equal(yaml.services['plan-board'].image,planBoard);
+ assert.equal(yaml.services['plan-board'].build,undefined);
+ assert.equal(yaml.services.web.environment.PLAN_BOARD_ADDRESS,'http://plan-board:8080');
  // Every upstream image is the reviewed one from the source compose file, byte for byte.
  for(const [name,service] of Object.entries(pinnedImages)) if(!/^gtmworks-(plan-board-)?local:/.test(service.image)) assert.equal(yaml.services[name].image,service.image,name);
  // Everything else is the source install exactly: the same volumes, mounts, ports and settings.
  const withoutImage=service=>Object.fromEntries(Object.entries(service).filter(([key])=>key!=='image'&&key!=='build'));
- assert.equal(yaml.services['plan-board'],undefined);
- assert.equal(yaml.services.web.environment.PLAN_BOARD_ADDRESS,undefined);
- const sourceServices=load(sourceCompose).services;
- const sourceWeb=Object.fromEntries(Object.entries(sourceServices.web.environment).filter(([name])=>name!=='PLAN_BOARD_ADDRESS'));
- for(const [name,service] of Object.entries({...sourceServices,web:{...sourceServices.web,environment:sourceWeb}})) if(name!=='plan-board') assert.deepEqual(withoutImage(yaml.services[name]),withoutImage(service),name);
+ for(const [name,service] of Object.entries(load(sourceCompose).services)) assert.deepEqual(withoutImage(yaml.services[name]),withoutImage(service),name);
  assert.deepEqual(yaml.volumes,load(sourceCompose).volumes);
+});
+
+test('the release compose file refuses a Plan board Add-on image without a digest, or a compose file without the Add-on', () => {
+ for(const reference of [undefined,'',`ghcr.io/${repository}-plan-board:0.1.0`,'gtmworks-plan-board-local:1'])
+  assert.throws(()=>releaseCompose(sourceCompose,app,reference),/Plan board Add-on image must be a reference with a sha256 digest/);
+ const withoutAddon=sourceCompose.replace(/^    image: gtmworks-plan-board-local:\S+$/m,'');
+ assert.throws(()=>releaseCompose(withoutAddon,app,planBoard),/Plan board Add-on's image once \(found 0\)/);
+ assert.throws(()=>releaseCompose(sourceCompose.replace('build: addons/plan-board','build: addons/other'),app,planBoard),/build/);
 });
 
 test('the release compose file refuses an app reference without a digest', () => {
  for(const reference of [`ghcr.io/${repository}:1.2.3`,`ghcr.io/${repository}@sha256:abc`,'x y@sha256:'+'a'.repeat(64)])
-  assert.throws(()=>releaseCompose(sourceCompose,reference),/digest/);
- assert.throws(()=>releaseCompose(sourceCompose.replace('build: .','build: ./other'),app),/build/);
+  assert.throws(()=>releaseCompose(sourceCompose,reference,planBoard),/digest/);
+ assert.throws(()=>releaseCompose(sourceCompose.replace('build: .','build: ./other'),app,planBoard),/build/);
 });
 
 test('the release files are written together from the source files alone', t => {
  const directory=mkdtempSync(join(tmpdir(),'gtmworks-assets-'));
  t.after(()=>rmSync(directory,{recursive:true,force:true}));
- writeReleaseAssets(app,directory,sandbox);
+ writeReleaseAssets(app,directory,sandbox,planBoard);
  assert.deepEqual(readdirSync(directory).sort(),['docker-compose.install.yml','install.sh']);
- assert.equal(readFileSync(join(directory,'docker-compose.install.yml'),'utf8'),releaseCompose(sourceCompose,app));
+ assert.equal(readFileSync(join(directory,'docker-compose.install.yml'),'utf8'),releaseCompose(sourceCompose,app,planBoard));
  assert.equal(readFileSync(join(directory,'install.sh'),'utf8'),releaseInstaller(sourceInstaller,app,sandbox));
 });
 
@@ -105,17 +116,17 @@ test('a release pins the work sandbox image every Company runs, by tag and diges
  assert.match(releaseInstaller(sourceInstaller,app,local),new RegExp(`^sandbox_image=${local.replace(/[.]/g,'\\.')}$`,'m'));
  const directory=mkdtempSync(join(tmpdir(),'gtmworks-assets-sandbox-'));
  t.after(()=>rmSync(directory,{recursive:true,force:true}));
- assert.throws(()=>writeReleaseAssets(app,directory,'gtmworks-sandbox:latest'),/digest/);
+ assert.throws(()=>writeReleaseAssets(app,directory,'gtmworks-sandbox:latest',planBoard),/digest/);
  assert.equal(readdirSync(directory).length,0,'nothing is written when the sandbox image is not pinned');
 });
 
 test('a release can name a registry with a port', () => {
  const local='localhost:5000/gtmworks@sha256:'+'d'.repeat(64);
  const localSandbox='localhost:5000/gtmworks-sandbox@sha256:'+'d'.repeat(64);
- assert.match(releaseCompose(sourceCompose,local),new RegExp(`image: ${local.replace(/[.]/g,'\\.')}\\n`));
+ assert.match(releaseCompose(sourceCompose,local,planBoard),new RegExp(`image: ${local.replace(/[.]/g,'\\.')}\\n`));
  assert.match(releaseInstaller(sourceInstaller,local,localSandbox),new RegExp(`^release_image=${local.replace(/[.]/g,'\\.')}$`,'m'));
  assert.match(releaseInstaller(sourceInstaller,local,localSandbox),new RegExp(`^sandbox_image=${localSandbox.replace(/[.]/g,'\\.')}$`,'m'));
- assert.throws(()=>releaseCompose(sourceCompose,'gtmworks@sha256:'+'d'.repeat(64)),/digest/);
+ assert.throws(()=>releaseCompose(sourceCompose,'gtmworks@sha256:'+'d'.repeat(64),planBoard),/digest/);
 });
 
 test('the release install script is the source installer with the released image and its work sandbox image set, and nothing else', () => {
@@ -192,7 +203,7 @@ case "$*" in
   exit "\${MIGRATION_EXIT:-0}";;
 esac
 `;
-function releaseDirectory(t,{compose=releaseCompose(sourceCompose,app),sandboxImage=sandbox}={}) {
+function releaseDirectory(t,{compose=releaseCompose(sourceCompose,app,planBoard),sandboxImage=sandbox}={}) {
  const directory=mkdtempSync(join(tmpdir(),'gtmworks-release-'));
  t.after(()=>rmSync(directory,{recursive:true,force:true}));
  writeFileSync(join(directory,'docker-compose.install.yml'),compose);
@@ -208,7 +219,7 @@ function releaseDirectory(t,{compose=releaseCompose(sourceCompose,app),sandboxIm
   installed:()=>existsSync(join(directory,'.install-release'))?readFileSync(join(directory,'.install-release'),'utf8'):null,
   sandboxImage:()=>existsSync(join(directory,'.work-sandbox-image'))?readFileSync(join(directory,'.work-sandbox-image'),'utf8'):null,
   use:image=>{
-   writeFileSync(join(directory,'docker-compose.install.yml'),releaseCompose(sourceCompose,image));
+   writeFileSync(join(directory,'docker-compose.install.yml'),releaseCompose(sourceCompose,image,planBoard));
    writeFileSync(join(directory,'install.sh'),releaseInstaller(sourceInstaller,image,sandboxImage));
   }};
 }
@@ -252,7 +263,7 @@ test('a release install pulls the image by digest, takes its install files from 
 });
 
 test('a release install refuses a compose file from another release and an update that names a source version', t => {
- const other=releaseCompose(sourceCompose,app.replace(/a{64}$/,'b'.repeat(64)));
+ const other=releaseCompose(sourceCompose,app.replace(/a{64}$/,'b'.repeat(64)),planBoard);
  const mismatched=releaseDirectory(t,{compose:other});
  const refused=mismatched.run();
  assert.notEqual(refused.status,0);
@@ -440,8 +451,8 @@ test('CI updates a release install on a real database, applying a new migration 
   /release_image "\$previous_release" localhost:5000\/gtmworks:0\.0\.0-main "\$RUNNER_TEMP\/previous-release"/,
   /node scripts\/release-assets\.mjs "\$previous" "\$root\/release-previous"/,
   /FROM localhost:5000\/gtmworks:0\.0\.0-ci\nRUN echo .*> \/app\/install\/supabase\/migrations\/99999999999998_release_update_probe\.sql/,
-  /node scripts\/release-assets\.mjs "\$first" release-first "\$sandbox" \|\|/,
-  /node scripts\/release-assets\.mjs "\$next" release-next "\$sandbox" \|\|/,
+  /node scripts\/release-assets\.mjs "\$first" release-first "\$sandbox" "\$plan_board" \|\|/,
+  /node scripts\/release-assets\.mjs "\$next" release-next "\$sandbox" "\$plan_board" \|\|/,
   /\[\[ \$\(ls -A "\$dir" \| wc -l\) == 2 \]\]/,
   /sh "\$dir\/install\.sh" \|\| fail 'the previous release install'/,
   // The update from the one-Engine release is refused since this release drops tables (#1296); the next release's
@@ -500,7 +511,7 @@ const tagWorkflow=load(readFileSync('.github/workflows/release-tag.yml','utf8'))
 
 test('a vX.Y.Z tag only requests a release; the publishing workflow runs from main on workflow_run', () => {
  assert.equal(tagWorkflow.name,'Release tag');
- assert.deepEqual(tagWorkflow.on,{push:{tags:['v[0-9]+.[0-9]+.[0-9]+']}});
+ assert.deepEqual(tagWorkflow.on,{push:{tags:['v[0-9]+.[0-9]+.[0-9]+','plan-board-v[0-9]+.[0-9]+.[0-9]+']}});
  assert.deepEqual(tagWorkflow.permissions,{});
  for(const job of Object.values(tagWorkflow.jobs)) {
   assert.equal(job.permissions,undefined);
@@ -529,7 +540,8 @@ test('a vX.Y.Z tag only requests a release; the publishing workflow runs from ma
  // The image carries the version it is published as, which Update ready compares with the newest (#442), and the work
  // sandbox image built before it from the same commit, by tag and digest, which a main build's install files pin (#392).
  assert.deepEqual(build.with['build-args'].trim().split('\n'),['GTMWORKS_VERSION=${{ needs.provenance.outputs.tag }}',
-  'GTMWORKS_SANDBOX_IMAGE=${{ env.IMAGE }}-sandbox:${{ needs.provenance.outputs.tag }}@${{ steps.sandbox.outputs.digest }}']);
+  'GTMWORKS_SANDBOX_IMAGE=${{ env.IMAGE }}-sandbox:${{ needs.provenance.outputs.tag }}@${{ steps.sandbox.outputs.digest }}',
+  'GTMWORKS_PLAN_BOARD_IMAGE=${{ steps.plan-board.outputs.image }}']);
  assert.match(readFileSync('Dockerfile','utf8'),/ARG GTMWORKS_VERSION=\n.*GTMWORKS_VERSION=\$GTMWORKS_VERSION/);
  assert.equal(build.with.platforms,'linux/amd64,linux/arm64');
  assert.equal(build.with.push,true);
@@ -766,7 +778,7 @@ test('a release published after its run started, or a releases list that cannot 
 
 // Decides which release jobs GitHub runs from provenance's outputs and the jobs that fail. A job whose condition has
 // no status function runs only when every job it needs succeeded, as on GitHub.
-const laterJobs=['image','install-test','release','promote'];
+const laterJobs=['plan-board','image','install-test','release','promote'];
 function schedule({outputs,fail=[],cancelled=false}) {
  const results={provenance:fail.includes('provenance')?'failure':'success'};
  const jobOutputs={provenance:results.provenance==='success'?outputs:{}};
@@ -792,31 +804,34 @@ function schedule({outputs,fail=[],cancelled=false}) {
 
 test('a published release builds and tags nothing on a re-run, and still promotes', () => {
  assert.deepEqual(Object.keys(workflow.jobs),['provenance',...laterJobs]);
- const tag={sha,tag:'1.2.3',release:'v1.2.3'},published={sha,tag:'',release:'v1.2.3'},main={sha,tag:'main',release:''};
+ const tag={sha,tag:'1.2.3',release:'v1.2.3',addon:''},published={sha,tag:'',release:'v1.2.3',addon:''},main={sha,tag:'main',release:'',addon:''};
  const all=(result,changes={})=>({...Object.fromEntries(laterJobs.map(name=>[name,result])),...changes});
  assert.deepEqual(schedule({outputs:published}),all('skipped',{promote:'success'}));
  // A new or interrupted (draft) release builds, tests, publishes and promotes; main only builds.
- assert.deepEqual(schedule({outputs:tag}),all('success'));
+ assert.deepEqual(schedule({outputs:tag}),all('success',{'plan-board':'skipped'}));
+ // A Plan board Add-on tag builds its image alone (#1546); a re-run of a published version builds nothing.
+ assert.deepEqual(schedule({outputs:{sha,tag:'',release:'',addon:'0.1.0'}}),all('skipped',{'plan-board':'success'}));
+ assert.deepEqual(schedule({outputs:{sha,tag:'',release:'',addon:''}}),all('skipped'));
  assert.deepEqual(schedule({outputs:main}),all('skipped',{image:'success'}));
  // Every failure, cancellation or empty answer stops promotion.
  assert.deepEqual(schedule({outputs:tag,fail:['image']}),all('skipped',{image:'failure'}));
  assert.deepEqual(schedule({outputs:tag,fail:['install-test']}),all('skipped',{image:'success','install-test':'failure'}));
- assert.deepEqual(schedule({outputs:tag,fail:['release']}),all('success',{release:'failure',promote:'skipped'}));
+ assert.deepEqual(schedule({outputs:tag,fail:['release']}),all('success',{'plan-board':'skipped',release:'failure',promote:'skipped'}));
  for(const outputs of [published,tag,{}]) assert.deepEqual(schedule({outputs,fail:['provenance']}),all('skipped'));
  assert.deepEqual(schedule({outputs:published,cancelled:true}),all('skipped'));
- assert.deepEqual(schedule({outputs:{sha:'',tag:'',release:''}}),all('skipped'));
+ assert.deepEqual(schedule({outputs:{sha:'',tag:'',release:'',addon:''}}),all('skipped'));
 });
 
 test('provenance names a published release with no image tag, only after proving it, and fails on an unreadable list', t => {
  const published=pages([{tag_name:'v1.2.2',draft:false}],[{tag_name:'v1.2.3',draft:false}]);
  const proven=provenance(t,{files:{...reviewedTag(),releases:published}});
  assert.equal(proven.result.status,0,proven.result.stderr);
- assert.deepEqual(proven.outputs,{sha,tag:'',release:'v1.2.3'});
+ assert.deepEqual(proven.outputs,{sha,tag:'',release:'v1.2.3',addon:''});
  assert.match(proven.result.stdout,/::notice::v1\.2\.3 is already published/);
  assert.match(proven.calls,new RegExp(`--paginate repos/${repo}/releases\\?per_page=100`));
  // A draft is not published: an interrupted release is built, tested and published again.
  const draft=provenance(t,{files:{...reviewedTag(),releases:pages([{tag_name:'v1.2.3',draft:true}])}});
- assert.deepEqual(draft.outputs,{sha,tag:'1.2.3',release:'v1.2.3'});
+ assert.deepEqual(draft.outputs,{sha,tag:'1.2.3',release:'v1.2.3',addon:''});
  // A list that cannot be read, or a published release of an unproven commit, names nothing.
  for(const files of [{...reviewedTag(),releases:undefined},{...reviewedTag(),releases:published,'jobs-7':pages({jobs:[{name:'check',conclusion:'failure'}]})}]) {
   const refused=provenance(t,{files});
@@ -825,7 +840,7 @@ test('provenance names a published release with no image tag, only after proving
  }
  // Main never reads the releases.
  const main=provenance(t,{path:'.github/workflows/ci.yml',branch:'main',files:{...reviewedTag(),main:{sha},releases:published}});
- assert.deepEqual(main.outputs,{sha,tag:'main',release:''});
+ assert.deepEqual(main.outputs,{sha,tag:'main',release:'',addon:''});
  assert.doesNotMatch(main.calls,/releases/);
 });
 
@@ -927,10 +942,10 @@ test('a tag publishes only its exact commit, reviewed onto main and passed by th
  assert.equal(step.env.HEAD_SHA,'${{ github.event.workflow_run.head_sha }}');
  assert.equal(step.env.HEAD_BRANCH,'${{ github.event.workflow_run.head_branch }}');
  assert.equal(step.env.WORKFLOW_PATH,'${{ github.event.workflow_run.path }}');
- for(const [name,output] of [['sha','sha'],['tag','tag'],['release','release']]) assert.equal(workflow.jobs.provenance.outputs[name],`\${{ steps.provenance.outputs.${output} }}`);
+ for(const [name,output] of [['sha','sha'],['tag','tag'],['release','release'],['addon','addon']]) assert.equal(workflow.jobs.provenance.outputs[name],`\${{ steps.provenance.outputs.${output} }}`);
  const proven=provenance(t);
  assert.equal(proven.result.status,0,proven.result.stderr);
- assert.deepEqual(proven.outputs,{sha,tag:'1.2.3',release:'v1.2.3'});
+ assert.deepEqual(proven.outputs,{sha,tag:'1.2.3',release:'v1.2.3',addon:''});
  assert.match(proven.result.stdout,/CI run 7/);
  // Every list is read page by page for this exact commit, and the jobs of the run's latest attempt only.
  assert.match(proven.calls,new RegExp(`--paginate repos/${repo}/actions/workflows/ci\\.yml/runs\\?event=push&branch=main&head_sha=${sha}&per_page=100`));
@@ -975,20 +990,20 @@ test('main publishes the newest commit whose required CI check passed, even afte
  const files=changes=>({...reviewedTag(),main:{sha:other},compare:{status:'ahead'},published:publishedIndex('3'.repeat(40)),...changes});
  const proven=provenance(t,{...ci,files:files()});
  assert.equal(proven.result.status,0,proven.result.stderr);
- assert.deepEqual(proven.outputs,{sha,tag:'main',release:''});
+ assert.deepEqual(proven.outputs,{sha,tag:'main',release:'',addon:''});
  assert.match(proven.calls,new RegExp(`compare/${'3'.repeat(40)}\\.\\.\\.${sha}`),'the published commit is compared with this one');
  assert.match(proven.calls,new RegExp(`buildx imagetools inspect --raw ghcr\\.io/${repository}:main`));
  // Nothing published yet, or an image from before the revision was recorded: this commit is published.
  for(const [name,changes] of [['no image',{published:undefined}],['no revision',{published:publishedIndex(null)}]]) {
   const run=provenance(t,{...ci,files:files(changes)});
   assert.equal(run.result.status,0,`${name}: ${run.result.stderr}`);
-  assert.deepEqual(run.outputs,{sha,tag:'main',release:''},name);
+  assert.deepEqual(run.outputs,{sha,tag:'main',release:'',addon:''},name);
  }
  // The same commit again (a re-run), or one older than the published one: nothing is published, without failing.
  for(const [name,changes] of [['identical',{published:publishedIndex(sha),compare:{status:'identical'}}],['older',{compare:{status:'behind'}}],['diverged',{compare:{status:'diverged'}}]]) {
   const run=provenance(t,{...ci,files:files(changes)});
   assert.equal(run.result.status,0,`${name}: ${run.result.stderr}`);
-  assert.deepEqual(run.outputs,{sha:'',tag:'',release:''},name);
+  assert.deepEqual(run.outputs,{sha:'',tag:'',release:'',addon:''},name);
   assert.match(run.result.stdout,/::notice::/,name);
  }
  // A registry answer that cannot be read stops the release rather than reading as unpublished.
@@ -1036,7 +1051,7 @@ test('a commit that came through the merge queue is proven by its push to main, 
  const files=runs=>({...reviewedTag(),published:publishedIndex(other),runs,'jobs-9':green,'jobs-10':green,'jobs-11':green});
  const proven=provenance(t,{...ci,files:files(pages({workflow_runs:decoys},{workflow_runs:[ciRun(7)]}))});
  assert.equal(proven.result.status,0,proven.result.stderr);
- assert.deepEqual(proven.outputs,{sha,tag:'main',release:''});
+ assert.deepEqual(proven.outputs,{sha,tag:'main',release:'',addon:''});
  assert.match(proven.result.stdout,/CI run 7 on a push to main/);
  assert.doesNotMatch(proven.calls,/actions\/runs\/(9|10|11)\//,'no group run is read as proof');
  // The group's green runs alone prove nothing.
@@ -1095,4 +1110,121 @@ test('every action the release runs is pinned to a reviewed commit, named by its
   assert.deepEqual([sha,tag],reviewed[action],`${line.trim()} is not pinned to its reviewed commit and tag`);
  }
  for(const job of ['image','release','promote']) assert.ok(workflow.jobs[job].steps.some(step=>step.uses),job);
+});
+
+// The Plan board Add-on's image (#1546): its own tag publishes it once, and every gtmworks release pins the version the
+// catalogue offers by digest, refusing one that is not published.
+test('a plan-board-vX.Y.Z tag is proven as a release tag is, and names only the Add-on version to build', t => {
+ const proven=provenance(t,{branch:'plan-board-v0.1.0'});
+ assert.equal(proven.result.status,0,proven.result.stderr);
+ assert.deepEqual(proven.outputs,{sha,tag:'',release:'',addon:'0.1.0'});
+ assert.match(proven.calls,new RegExp(`git/ref/tags/plan-board-v0\\.1\\.0`));
+ assert.match(proven.calls,new RegExp(`buildx imagetools inspect --raw ghcr\\.io/${repository}-plan-board:0\\.1\\.0`));
+ assert.doesNotMatch(proven.calls,/releases\?/,'an Add-on tag reads no GitHub Release');
+ // A re-run of a published version builds and tags nothing; a registry that cannot be read stops the run.
+ const again=provenance(t,{branch:'plan-board-v0.1.0',files:{...reviewedTag(),published:publishedIndex(sha)}});
+ assert.equal(again.result.status,0,again.result.stderr);
+ assert.deepEqual(again.outputs,{sha,tag:'',release:'',addon:''});
+ assert.match(again.result.stdout,/::notice::the Plan board Add-on 0\.1\.0 is already published/);
+ const first=provenance(t,{branch:'plan-board-v0.1.0',files:{...reviewedTag(),'registry-error':'ERROR: denied: denied'}});
+ assert.deepEqual(first.outputs,{sha,tag:'',release:'',addon:'0.1.0'},'a package that does not exist yet is unpublished');
+ const unreadable=provenance(t,{branch:'plan-board-v0.1.0',files:{...reviewedTag(),'registry-error':'ERROR: unauthorized'}});
+ assert.notEqual(unreadable.result.status,0);
+ assert.deepEqual(unreadable.outputs,{});
+ // The same proof as any tag: moved, unreviewed or unchecked publishes nothing, and so does any other Add-on's name.
+ for(const files of [{...reviewedTag(),compare:{status:'diverged'}},{...reviewedTag(),ref:{object:{type:'commit',sha:other}}},{...reviewedTag(),'jobs-7':pages({jobs:[{name:'check',conclusion:'failure'}]})}]) {
+  const refused=provenance(t,{branch:'plan-board-v0.1.0',files});
+  assert.notEqual(refused.result.status,0);
+  assert.deepEqual(refused.outputs,{});
+ }
+ for(const branch of ['other-addon-v0.1.0','plan-board-v0.1','plan-board-0.1.0']) assert.notEqual(provenance(t,{branch}).result.status,0,branch);
+ // A gtmworks tag never reads the Add-on's registry.
+ assert.doesNotMatch(provenance(t).calls,/plan-board/);
+ assert.equal(groupOf({path:'.github/workflows/release-tag.yml',event:'push',head_branch:'plan-board-v0.1.0',head_sha:sha}),'plan-board-v0.1.0');
+});
+
+test('the Plan board job builds addons/plan-board for both platforms as ghcr.io/<repo>-plan-board:X.Y.Z, at the version its package says', t => {
+ const job=workflow.jobs['plan-board'];
+ assert.deepEqual(job.needs,'provenance');
+ assert.equal(job.if,"${{ needs.provenance.outputs.addon != '' }}");
+ assert.deepEqual(job.permissions,{contents:'read',packages:'write'});
+ const builds=job.steps.filter(step=>step.uses?.startsWith('docker/build-push-action@'));
+ assert.equal(builds.length,1);
+ assert.equal(builds[0].with.context,'addons/plan-board');
+ assert.equal(builds[0].with.file,'addons/plan-board/Dockerfile');
+ assert.equal(builds[0].with.platforms,'linux/amd64,linux/arm64');
+ assert.equal(builds[0].with.push,true);
+ assert.equal(builds[0].with.tags,'${{ env.IMAGE }}-plan-board:${{ needs.provenance.outputs.addon }}');
+ assert.equal(builds[0].with.annotations,'index:org.opencontainers.image.revision=${{ needs.provenance.outputs.sha }}');
+ assert.match(runs('plan-board'),/docker manifest inspect "\$IMAGE-plan-board:\$VERSION"/);
+ for(const arch of ['amd64','arm64']) assert.match(runs('plan-board'),new RegExp(arch));
+ // The tag names the version the Add-on's own package says, and the catalogue offers that same one (tests/addons.test.mjs).
+ const check=job.steps.find(step=>/package\.json/.test(step.run||''));
+ assert.ok(job.steps.indexOf(check)<job.steps.indexOf(builds[0]));
+ const own=JSON.parse(readFileSync('addons/plan-board/package.json','utf8')).version;
+ const at=version=>spawnSync('bash',['-c',`set -eo pipefail\n${check.run}`],{encoding:'utf8',env:{...process.env,VERSION:version}});
+ assert.equal(at(own).status,0,at(own).stderr);
+ const wrong=at('9.9.9');
+ assert.notEqual(wrong.status,0);
+ assert.match(wrong.stderr,new RegExp(`::error::plan-board-v9\\.9\\.9 names a commit whose Plan board Add-on is version ${own.replace(/\./g,'\\.')}`));
+});
+
+// Runs the image job's Add-on check with docker and gh replaced: the registry's tag and index, and main's compare.
+function addonPin(t,{digest='sha256:'+'c'.repeat(64),index,compare='ahead',missing=false}={}) {
+ const directory=mkdtempSync(join(tmpdir(),'gtmworks-addon-pin-'));
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ const output=join(directory,'output');
+ writeFileSync(output,'');
+ const step=workflow.jobs.image.steps.find(step=>step.id==='plan-board');
+ const manifests=index??{manifests:['amd64','arm64'].map(architecture=>({platform:{os:'linux',architecture}})),annotations:{'org.opencontainers.image.revision':sha}};
+ writeFileSync(join(directory,'index'),JSON.stringify(manifests));
+ // The step runs as GitHub runs a step with no shell, bash -e alone, so it must set pipefail itself.
+ const script=`set -e
+docker() {
+ printf '%s\\n' "$*" >> "$STUB/calls"
+ [[ "$1 $2 $3" == "buildx imagetools inspect" ]] || return 1
+ if [[ $4 == --raw ]]; then [[ $5 == *@$DIGEST ]] || return 1; cat "$STUB/index"; return; fi
+ [[ -z $MISSING ]] || { echo "ERROR: $4: not found" >&2; return 1; }
+ printf '{"digest":"%s"}\\n' "$DIGEST"
+}
+gh() { printf '%s\\n' "$*" >> "$STUB/calls"; [[ $2 == */compare/$REVISION...main ]] || return 1; echo "$COMPARE"; }
+${step.run}`;
+ const result=spawnSync('bash',['-c',script],{encoding:'utf8',env:{...process.env,STUB:directory,GITHUB_OUTPUT:output,GITHUB_REPOSITORY:repo,
+  IMAGE:`ghcr.io/${repository}`,GH_TOKEN:'',DIGEST:digest,REVISION:sha,COMPARE:compare,MISSING:missing?'1':''}});
+ const outputs=Object.fromEntries(readFileSync(output,'utf8').split('\n').filter(Boolean).map(line=>line.split(/=(.*)/s).slice(0,2)));
+ return {result,outputs,calls:existsSync(join(directory,'calls'))?readFileSync(join(directory,'calls'),'utf8'):''};
+}
+
+test('a gtmworks release pins the catalogue\'s Plan board Add-on version by digest, and fails before building when it is not published', t => {
+ const version=addonCatalogue.find(addon=>addon.key==='plan-board').version;
+ const image=workflow.jobs.image;
+ // Written in one place: the catalogue (lib/addons.mjs), which the step reads; the workflow names no version of its own.
+ assert.doesNotMatch(workflowText,new RegExp(`plan-board:${version.replace(/\./g,'\\.')}`));
+ const pinned=addonPin(t);
+ assert.equal(pinned.result.status,0,pinned.result.stderr);
+ assert.equal(pinned.outputs.image,`ghcr.io/${repository}-plan-board:${version}@sha256:${'c'.repeat(64)}`);
+ assert.match(pinned.calls,new RegExp(`imagetools inspect ghcr\\.io/${repository}-plan-board:${version.replace(/\./g,'\\.')} --format`));
+ assert.match(pinned.calls,new RegExp(`imagetools inspect --raw ghcr\\.io/${repository}-plan-board@sha256:c{64}`),'every later read is by digest');
+ const refused=(name,options,message)=>{
+  const run=addonPin(t,options);
+  assert.notEqual(run.result.status,0,name);
+  assert.equal(run.outputs.image,undefined,name);
+  assert.match(run.result.stderr,message,name);
+ };
+ refused('unpublished',{missing:true},new RegExp(`::error::this release pins the Plan board Add-on ${version.replace(/\./g,'\\.')} \\(lib/addons\\.mjs\\).*plan-board-v${version.replace(/\./g,'\\.')} publishes it first`));
+ refused('one platform',{index:{manifests:[{platform:{os:'linux',architecture:'amd64'}}],annotations:{'org.opencontainers.image.revision':sha}}},/no single linux\/arm64/);
+ refused('no commit',{index:{manifests:['amd64','arm64'].map(architecture=>({platform:{os:'linux',architecture}}))}},/records no commit SHA/);
+ refused('not on main',{compare:'diverged'},/not on main \(compare: diverged\)/);
+ // Before anything of the release is built or pushed, and handed to the image and the release files.
+ const at=id=>image.steps.findIndex(step=>step.id===id);
+ assert.ok(at('plan-board')>=0&&at('plan-board')<at('sandbox')&&at('plan-board')<at('build'));
+ assert.ok(image.steps.findIndex(step=>step.uses?.startsWith('docker/login-action@'))<at('plan-board'),'a private package is read with the job token');
+ assert.equal(image.outputs['plan-board-image'],'${{ steps.plan-board.outputs.image }}');
+ const install=workflow.jobs['install-test'];
+ assert.match(runs('install-test'),/release-assets\.mjs "\$IMAGE:\$TAG@\$DIGEST" release "\$IMAGE-sandbox:\$TAG@\$SANDBOX_DIGEST" "\$PLAN_BOARD_IMAGE"/);
+ for(const step of install.steps.filter(step=>/PLAN_BOARD_IMAGE/.test(step.run||''))) assert.equal(step.env.PLAN_BOARD_IMAGE,'${{ needs.image.outputs.plan-board-image }}',step.name);
+ // The release install pulls the Add-on with no account and starts it at the pinned version, as the updater does.
+ assert.match(runs('install-test'),/docker manifest inspect "\$IMAGE-plan-board@\$\{PLAN_BOARD_IMAGE##\*@\}"/);
+ assert.match(runs('install-test'),/sh install\.sh addon plan-board/);
+ assert.match(workflow.jobs.release.steps.find(step=>/gh release create/.test(step.run||'')).run,/Plan board Add-on image: \$PLAN_BOARD_IMAGE/);
 });

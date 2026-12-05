@@ -12,6 +12,10 @@
 # finishing last never moves them back). A re-run of a published release builds and tags nothing; it only promotes.
 # Every action is pinned to the full commit its release tag named when reviewed (the tag follows as a comment): a moved
 # upstream tag must not run with packages or contents write. tests/release.test.mjs lists the reviewed commits.
+# A plan-board-vX.Y.Z tag publishes the Plan board Add-on's image alone (#1546): proven as a release tag is, built from
+# addons/plan-board for both platforms and pushed as X.Y.Z, once; a re-run of a published version builds nothing. A
+# gtmworks release pins the Add-on version gtmworks's catalogue offers (lib/addons.mjs) by digest, and fails before
+# building anything when that version is not published.
 # The first push creates the package private. Its owner makes it public once (README, Releases); until then the install
 # test stops on the anonymous read below, and stable, latest and the GitHub Release are not published.
 name: Release
@@ -45,6 +49,7 @@ jobs:
       sha: ${{ steps.provenance.outputs.sha }}
       tag: ${{ steps.provenance.outputs.tag }}
       release: ${{ steps.provenance.outputs.release }}
+      addon: ${{ steps.provenance.outputs.addon }}
     steps:
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -85,14 +90,15 @@ jobs:
                 status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$published...$HEAD_SHA" --jq .status) || fail "cannot compare $published with $HEAD_SHA"
                 if [[ "$status" != ahead ]]; then
                   echo "::notice::main already publishes $published, which $HEAD_SHA is not newer than ($status); nothing is published."
-                  printf '%s\n' sha= tag= release= >> "$GITHUB_OUTPUT"
+                  printf '%s\n' sha= tag= release= addon= >> "$GITHUB_OUTPUT"
                   exit 0
                 fi
               fi
-              tag=main release=
+              tag=main release= addon=
               ;;
             .github/workflows/release-tag.yml)
-              [[ "$HEAD_BRANCH" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a release tag: $HEAD_BRANCH"
+              # gtmworks's own release, or the Plan board Add-on's image alone (#1546).
+              [[ "$HEAD_BRANCH" =~ ^(plan-board-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "not a release tag: $HEAD_BRANCH"
               # The tag must still name this exact commit: a moved tag, or a re-run after it moved, publishes nothing.
               object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$HEAD_BRANCH" --jq '.object.type + " " + .object.sha') \
                 || fail "tag $HEAD_BRANCH not found"
@@ -104,7 +110,10 @@ jobs:
               # Reviewed: the commit is on main, which is ahead of it or is it.
               status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$HEAD_SHA...main" --jq .status)
               [[ "$status" == ahead || "$status" == identical ]] || fail "$HEAD_SHA is not on main (compare: $status)"
-              tag=${HEAD_BRANCH#v} release=$HEAD_BRANCH
+              case "$HEAD_BRANCH" in
+                plan-board-v*) tag= release= addon=${HEAD_BRANCH#plan-board-v};;
+                *) tag=${HEAD_BRANCH#v} release=$HEAD_BRANCH addon=;;
+              esac
               ;;
             *) fail "a release starts only from CI or Release tag, not $WORKFLOW_PATH";;
           esac
@@ -133,7 +142,75 @@ jobs:
               tag=
             fi
           fi
-          printf '%s\n' "sha=$HEAD_SHA" "tag=$tag" "release=$release" >> "$GITHUB_OUTPUT"
+          # An Add-on version is published once its image is in the registry: a re-run builds and tags nothing (an empty
+          # addon). An answer that cannot be read stops here rather than reading as unpublished.
+          if [[ -n "$addon" ]]; then
+            registry_error="$RUNNER_TEMP/registry-error"
+            if docker buildx imagetools inspect --raw "$IMAGE-plan-board:$addon" > /dev/null 2> "$registry_error"; then
+              echo "::notice::the Plan board Add-on $addon is already published as $IMAGE-plan-board:$addon; nothing is built or tagged again."
+              addon=
+            # ghcr answers `denied` for a package that does not exist yet: the first version of the Add-on.
+            elif ! grep -Eq 'not found|denied' "$registry_error"; then
+              cat "$registry_error" >&2; fail "the published Plan board Add-on images cannot be read"
+            fi
+          fi
+          printf '%s\n' "sha=$HEAD_SHA" "tag=$tag" "release=$release" "addon=$addon" >> "$GITHUB_OUTPUT"
+
+  # The Plan board Add-on's image (#1546, ADR 0045), from its own folder, under its own version: the tag names the version
+  # the Add-on's own package says, and nothing else is built, tested or released.
+  plan-board:
+    needs: provenance
+    if: ${{ needs.provenance.outputs.addon != '' }}
+    runs-on: ubuntu-latest
+    # arm64 is built under emulation on the standard runner.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.provenance.outputs.sha }}
+      - name: the tag names the Add-on's own version
+        env:
+          VERSION: ${{ needs.provenance.outputs.addon }}
+        run: |
+          own=$(jq -r .version addons/plan-board/package.json)
+          [[ "$own" == "$VERSION" ]] || { echo "::error::plan-board-v$VERSION names a commit whose Plan board Add-on is version $own" >&2; exit 1; }
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+      - name: build and push linux/amd64 and linux/arm64
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: addons/plan-board
+          file: addons/plan-board/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ env.IMAGE }}-plan-board:${{ needs.provenance.outputs.addon }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          # The commit it is built from, which every gtmworks release that pins it checks is on main.
+          annotations: index:org.opencontainers.image.revision=${{ needs.provenance.outputs.sha }}
+          cache-from: type=gha,scope=release-plan-board
+          cache-to: type=gha,mode=max,scope=release-plan-board
+      - name: both platform digests pushed
+        env:
+          VERSION: ${{ needs.provenance.outputs.addon }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -o pipefail
+          docker manifest inspect "$IMAGE-plan-board:$VERSION" | tee manifest.json
+          for arch in amd64 arm64; do
+            digest=$(jq -r --arg arch "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' manifest.json)
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo "no single linux/$arch image in $IMAGE-plan-board:$VERSION" >&2; exit 1; }
+            echo "linux/$arch: $IMAGE-plan-board@$digest"
+          done
+          echo "index: $IMAGE-plan-board:$VERSION@$DIGEST"
 
   image:
     needs: provenance
@@ -147,6 +224,7 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       sandbox-digest: ${{ steps.sandbox.outputs.digest }}
+      plan-board-image: ${{ steps.plan-board.outputs.image }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -158,6 +236,34 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ github.token }}
+      # The Plan board Add-on version this release pins is the one gtmworks's catalogue offers (lib/addons.mjs, #1546): its
+      # image must be published, for both platforms, from a commit on main, before anything of this release is built. Its
+      # tag is read once and the digest it names is what the release pins; every later read is by that digest.
+      - name: the Plan board Add-on this release pins is published
+        id: plan-board
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A step with no shell runs as bash -e alone: a failed command inside a pipe must stop it too.
+        run: |
+          set -o pipefail
+          fail() { echo "::error::$1" >&2; exit 1; }
+          version=$(node --input-type=module -e "const {catalogueAddon}=await import('./lib/addons.mjs'); console.log(catalogueAddon('plan-board')?.version ?? '')")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "lib/addons.mjs names no Plan board Add-on version: $version"
+          ref="$IMAGE-plan-board:$version"
+          digest=$(docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' | jq -r .digest) \
+            || fail "this release pins the Plan board Add-on $version (lib/addons.mjs), and $ref cannot be read: its tag plan-board-v$version publishes it first"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]] || fail "$ref names no digest: $digest"
+          index=$(docker buildx imagetools inspect --raw "$IMAGE-plan-board@$digest") || fail "$IMAGE-plan-board@$digest cannot be read"
+          for arch in amd64 arm64; do
+            [[ $(jq --arg arch "$arch" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | length' <<< "$index") == 1 ]] \
+              || fail "no single linux/$arch image in $ref"
+          done
+          revision=$(jq -r '.annotations["org.opencontainers.image.revision"] // empty' <<< "$index")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]] || fail "$ref records no commit SHA: $revision"
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$revision...main" --jq .status) || fail "cannot compare $revision with main"
+          [[ "$status" == ahead || "$status" == identical ]] || fail "$ref was built from $revision, which is not on main (compare: $status)"
+          echo "Plan board Add-on: $ref@$digest, built from $revision"
+          echo "image=$ref@$digest" >> "$GITHUB_OUTPUT"
       # The work sandbox image every Company's sandbox runs (#392, ADR 0020), built from its one build file and pushed
       # before the app image from the same commit, which records its digest: the install gets it the way it gets the app
       # image, pinned by digest.
@@ -185,11 +291,12 @@ jobs:
           # The commit the image is built from, which the next main release reads back (#448).
           annotations: index:org.opencontainers.image.revision=${{ needs.provenance.outputs.sha }}
           # The image knows its own version (X.Y.Z or main) and so its channel, for Update ready (#442).
-          # It also names the work sandbox image built just before it from the same commit, by tag and digest, so a main
-          # build's install files pin that one (release-assets.mjs, Dockerfile).
+          # It also names the work sandbox image built just before it from the same commit, by tag and digest, and the Plan
+          # board Add-on's image checked above, so a main build's install files pin those (release-assets.mjs, Dockerfile).
           build-args: |
             GTMWORKS_VERSION=${{ needs.provenance.outputs.tag }}
             GTMWORKS_SANDBOX_IMAGE=${{ env.IMAGE }}-sandbox:${{ needs.provenance.outputs.tag }}@${{ steps.sandbox.outputs.digest }}
+            GTMWORKS_PLAN_BOARD_IMAGE=${{ steps.plan-board.outputs.image }}
           cache-from: type=gha,scope=release
           cache-to: type=gha,mode=max,scope=release
       - name: both platform digests pushed
@@ -233,10 +340,12 @@ jobs:
           TAG: ${{ needs.provenance.outputs.tag }}
           DIGEST: ${{ needs.image.outputs.digest }}
           SANDBOX_DIGEST: ${{ needs.image.outputs.sandbox-digest }}
+          PLAN_BOARD_IMAGE: ${{ needs.image.outputs.plan-board-image }}
         run: |
-          node scripts/release-assets.mjs "$IMAGE:$TAG@$DIGEST" release "$IMAGE-sandbox:$TAG@$SANDBOX_DIGEST"
+          node scripts/release-assets.mjs "$IMAGE:$TAG@$DIGEST" release "$IMAGE-sandbox:$TAG@$SANDBOX_DIGEST" "$PLAN_BOARD_IMAGE"
           grep -n 'image:' release/docker-compose.install.yml
           if grep 'image:' release/docker-compose.install.yml | grep -v '@sha256:'; then echo 'an image is not pinned by digest' >&2; exit 1; fi
+          grep -Fxq "    image: $PLAN_BOARD_IMAGE" release/docker-compose.install.yml || { echo 'the compose file does not run the Plan board Add-on this release pins' >&2; exit 1; }
           grep -Eq "^sandbox_image=$IMAGE-sandbox:$TAG@sha256:[a-f0-9]{64}$" release/install.sh || { echo 'the install script does not pin the work sandbox image by tag and digest' >&2; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -248,14 +357,18 @@ jobs:
         env:
           DIGEST: ${{ needs.image.outputs.digest }}
           SANDBOX_DIGEST: ${{ needs.image.outputs.sandbox-digest }}
+          PLAN_BOARD_IMAGE: ${{ needs.image.outputs.plan-board-image }}
         run: |
           if ! docker manifest inspect "$IMAGE@$DIGEST" > /dev/null \
-            || ! docker manifest inspect "$IMAGE-sandbox@$SANDBOX_DIGEST" > /dev/null; then
+            || ! docker manifest inspect "$IMAGE-sandbox@$SANDBOX_DIGEST" > /dev/null \
+            || ! docker manifest inspect "$IMAGE-plan-board@${PLAN_BOARD_IMAGE##*@}" > /dev/null; then
             settings="https://github.com/users/$GITHUB_REPOSITORY_OWNER/packages/container/${GITHUB_REPOSITORY#*/}/settings"
-            echo "::error::$IMAGE or $IMAGE-sandbox cannot be read without an account. Its owner sets both to Public once ($settings, Change visibility), then re-runs this workflow's failed jobs."
+            echo "::error::$IMAGE, $IMAGE-sandbox or $IMAGE-plan-board cannot be read without an account. Its owner sets each to Public once ($settings, and the same page of the -sandbox and -plan-board packages, Change visibility), then re-runs this workflow's failed jobs."
             exit 1
           fi
       - name: install from only the compose file and install script
+        env:
+          PLAN_BOARD_IMAGE: ${{ needs.image.outputs.plan-board-image }}
         run: |
           dir="$RUNNER_TEMP/gtmworks"
           mkdir "$dir"
@@ -269,6 +382,12 @@ jobs:
             echo "http://127.0.0.1:3000$path $status"
             [[ $status == 200 ]] || exit 1
           done
+          # The Plan board Add-on, as the updater installs it (#1546): pulled by its digest and started, at its version.
+          set -o pipefail
+          version=${PLAN_BOARD_IMAGE%@*}
+          version=${version##*:}
+          sh install.sh addon plan-board | tee addon.log
+          [[ $(tail -n 1 addon.log) == "$version" ]] || { echo "the Plan board Add-on does not run version $version" >&2; exit 1; }
 
   release:
     needs: [provenance, image, install-test]
@@ -289,6 +408,7 @@ jobs:
           TAG_NAME: ${{ needs.provenance.outputs.release }}
           APP_IMAGE: ${{ env.IMAGE }}:${{ needs.provenance.outputs.tag }}@${{ needs.image.outputs.digest }}
           SANDBOX_IMAGE: ${{ env.IMAGE }}-sandbox:${{ needs.provenance.outputs.tag }}@${{ needs.image.outputs.sandbox-digest }}
+          PLAN_BOARD_IMAGE: ${{ needs.image.outputs.plan-board-image }}
         run: |
           # Every page, drafts included; a failed request stops here rather than reading as no release.
           state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -306,7 +426,7 @@ jobs:
             none)
               gh release create "$TAG_NAME" release/docker-compose.install.yml release/install.sh -R "$GITHUB_REPOSITORY" \
                 --draft --verify-tag --title "$TAG_NAME" \
-                --notes "Image: $APP_IMAGE. Work sandbox image: $SANDBOX_IMAGE. Put both files in an empty directory and run: sh install.sh";;
+                --notes "Image: $APP_IMAGE. Work sandbox image: $SANDBOX_IMAGE. Plan board Add-on image: $PLAN_BOARD_IMAGE. Put both files in an empty directory and run: sh install.sh";;
             *) echo "::error::$TAG_NAME has more than one draft release; delete the extra drafts, then re-run" >&2; exit 1;;
           esac
       - name: publish the draft once it holds the tested files

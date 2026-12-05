@@ -1,4 +1,5 @@
-# A tag vX.Y.Z only requests a release: this file publishes nothing and asks for no permission. It guards nothing either.
+# A tag vX.Y.Z only requests a release, and plan-board-vX.Y.Z one of the Plan board Add-on's image (#1546): this file
+# publishes nothing and asks for no permission. It guards nothing either.
 # GitHub runs a tag push's workflows from the tagged commit, so an unreviewed commit runs whatever workflows it holds,
 # as any pushed commit can; only repository access and rules limit that (README, Releases). The guard is the Release
 # workflow (release.yml): its completion trigger runs main's reviewed copy, which takes only this run's identifiers and
@@ -7,7 +8,7 @@ name: Release tag
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'plan-board-v[0-9]+.[0-9]+.[0-9]+']
 
 permissions: {}
 

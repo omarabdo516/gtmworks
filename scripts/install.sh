@@ -1391,11 +1391,12 @@ addon_sql() {
 }
 addon_version() { addon_sql "/* installed addons */ select coalesce(version,'') from public.install_addons where addon=:'addon';" "$1"; }
 # An Add-on's image made ready and its container started: a source checkout builds it from its own folder, a release
-# pulls the image it pins (a release carries none yet: #1546). Its database role first gets the install's password for
+# pulls the image it pins by digest (#1546). Its database role first gets the install's password for
 # it, so the role of a database put back by a restore logs in too. Prints the version now running.
 addon_up() {
   addon_known "$1" || { echo "gtmworks's catalogue has no Add-on $1." >&2; return 1; }
-  if ! grep -q "^  $1:\$" docker-compose.install.yml; then echo "This release carries no $1 Add-on yet." >&2; return 1; fi
+  # The release files of a gtmworks from before #1546 carry no Add-on.
+  if ! grep -q "^  $1:\$" docker-compose.install.yml; then echo "This release carries no $1 Add-on: update gtmworks first." >&2; return 1; fi
   if [ -n "$release_image" ]; then compose pull "$1" || return 1; else compose build "$1" || return 1; fi
   password=$(sed -n 's/^PLAN_BOARD_DATABASE_PASSWORD=//p' .env.install)
   case "$password" in *[!0-9a-f]*|'') echo 'PLAN_BOARD_DATABASE_PASSWORD is missing from .env.install: run the install command again.' >&2; return 1;; esac

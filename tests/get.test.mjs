@@ -407,8 +407,16 @@ test('the main image holds what --channel main runs, and release-assets.mjs writ
  // two arguments get.sh passes, also the command of an install from before the work sandbox, pin that sandbox (#392).
  assert.match(dockerfile,/^RUN if \[ -n "\$GTMWORKS_SANDBOX_IMAGE" \]; then printf '%s\\n' "\$GTMWORKS_SANDBOX_IMAGE" > \.\/release-source\/sandbox-image; fi$/m);
  writeFileSync(join(source,'sandbox-image'),`${mainSandboxRef}\n`);
+ // The Plan board Add-on's image the release workflow pinned for that build (#1546) is beside it the same way: without it
+ // the build writes no install files.
+ assert.match(dockerfile,/^RUN if \[ -n "\$GTMWORKS_PLAN_BOARD_IMAGE" \]; then printf '%s\\n' "\$GTMWORKS_PLAN_BOARD_IMAGE" > \.\/release-source\/plan-board-image; fi$/m);
+ const unpinned=spawnSync(process.execPath,['scripts/release-assets.mjs',mainRef,join(source,'out')],{cwd:source,encoding:'utf8'});
+ assert.equal(unpinned.status,2,unpinned.stderr);
+ const mainPlanBoardRef=`ghcr.io/${repo}-plan-board:0.1.0@sha256:${'c'.repeat(64)}`;
+ writeFileSync(join(source,'plan-board-image'),`${mainPlanBoardRef}\n`);
  const result=spawnSync(process.execPath,['scripts/release-assets.mjs',mainRef,join(source,'out')],{cwd:source,encoding:'utf8'});
  assert.equal(result.status,0,result.stderr);
+ assert.match(readFileSync(join(source,'out/docker-compose.install.yml'),'utf8'),new RegExp(`image: ${mainPlanBoardRef.replace(/[.]/g,'\\.')}`));
  assert.match(readFileSync(join(source,'out/install.sh'),'utf8'),new RegExp(`^release_image=${mainRef.replace(/[.]/g,'\\.')}$`,'m'));
  assert.match(readFileSync(join(source,'out/install.sh'),'utf8'),new RegExp(`^sandbox_image=${mainSandboxRef.replace(/[.]/g,'\\.')}$`,'m'));
  assert.match(readFileSync(join(source,'out/docker-compose.install.yml'),'utf8'),new RegExp(`image: ${mainRef.replace(/[.]/g,'\\.')}`));

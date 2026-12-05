@@ -1570,13 +1570,8 @@ ENGINE_KEY=$(first_engine_key) docker run --rm -i --network host --add-host app.
 # API route and a socket; through the gate it serves its Members only, closes their socket when their membership ends,
 # and once removed for the Company is the missing page while its boards stay (scripts/check-install-plan-board.mjs).
 [[ -z $(compose ps -q plan-board) ]] || fail 'a fresh install runs no Add-on before an Administrator installs one'
-plan_board_check() {
-  docker run --rm -i --network host --add-host app.gtmworks.test:127.0.0.1 -v "$PWD/ca.crt:/ca.crt:ro" \
-    --env-file <(grep -E '^(NEXT_PUBLIC_SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)=' .env.install) -e PLAN_BOARD_STEP="$1" \
-    -e NODE_EXTRA_CA_CERTS=/ca.crt -e APP_ORIGIN="$public" -e SIGN_IN_EMAIL=proxy-owner@example.com -e SIGN_IN_PASSWORD=proxy-owner-password \
-    node:22.14.0-alpine3.21 node --input-type=module - < scripts/check-install-plan-board.mjs
-}
-plan_board_check request || fail 'the Administrator asks for the Plan board Add-on'
+proxied_plan_board_check() { plan_board_check "$1" "$public" --add-host app.gtmworks.test:127.0.0.1 -v "$PWD/ca.crt:/ca.crt:ro" -e NODE_EXTRA_CA_CERTS=/ca.crt; }
+proxied_plan_board_check request || fail 'the Administrator asks for the Plan board Add-on'
 [[ -z $(compose ps -q plan-board) ]] || fail 'the web app records the request and starts nothing'
 # The updater runs on an install the one line made, whose installer sits at its top (scripts/get.sh in_install and
 # run_installer). This source checkout keeps it in scripts/, which finds the checkout from its own path, so a stand-in
@@ -1603,7 +1598,7 @@ done
 skipped=$(docker run --rm --network gtmworks-install_default curlimages/curl:8.12.1 -s -o /dev/null -w '%{http_code}' --max-time 10 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' http://plan-board:8080/live) || true
 [[ $skipped == 404 ]] || fail "a socket to the Plan board Add-on that skips the gate is refused with the missing page (got $skipped)"
-plan_board_check gate || { docker logs --tail 80 "$plan_board"; docker logs --tail 80 "$(compose ps -q web)"; fail 'the Plan board Add-on behind gtmworks'"'"'s gate'; }
+proxied_plan_board_check gate || { docker logs --tail 80 "$plan_board"; docker logs --tail 80 "$(compose ps -q web)"; fail 'the Plan board Add-on behind gtmworks'"'"'s gate'; }
 [[ -n $(compose ps -q --status running plan-board) ]] || fail 'removing the Add-on for a Company leaves it running for the install'
 # The update the dashboard asked for was refused (#871): the same Engine runs the same image. And after its write of the
 # terminal backend, the Engine's own terminal tool, reading the root profile's config afresh as an Agent's command does,
@@ -1993,10 +1988,36 @@ for wanted in "${releases[@]}"; do
   reset_install || fail "take down the install before the update from $wanted"
   stable_release_update "$wanted"
 done
+release_plan_board
 cd "$root"
 reset_install || fail 'take down the install before the update from v0.3.0 with a moved main mark'
 main_mark_put_back
 echo "release-update: ${releases[*]} updated to this release, and v0.3.0 with its main mark put back"
+}
+
+# #1546 on the release install the last update left: this release's files run the Plan board Add-on's published image,
+# pinned by digest, with no build. The Owner first run made asks for it from the Add-ons page, one run of the updater
+# pulls that image and starts it, and it passes the Plan board's whole check through gtmworks's gate, as on a source
+# install (the proxy area).
+release_plan_board() {
+local pinned_version addon_id
+cd "$dir"
+[[ $(plan_board_image_tag) == "$plan_board" ]] || fail 'the updated release runs the Plan board Add-on image it pins'
+if grep -E '^ +build:' docker-compose.install.yml; then fail 'the updated release builds nothing'; fi
+[[ -z $(compose ps -q plan-board) ]] || fail 'the updated release runs no Add-on before an Administrator installs one'
+plan_board_check request http://localhost:3000 || fail 'the Administrator asks for the Plan board Add-on on the updated release'
+HOME="$RUNNER_TEMP/release-updater-home" sh "$root/scripts/get.sh" --command --dir "$dir" updater || fail 'one run of the updater on the updated release'
+cat .gtmworks-addon.log
+pinned_version=${plan_board%@*}
+pinned_version=${pinned_version##*:}
+[[ $(db -c "select state||' '||version from public.install_addons where addon='plan-board'") == "done $pinned_version" ]] \
+  || fail 'the updater installed the Plan board Add-on the release pins and wrote the outcome'
+addon_id=$(compose ps -q --status running plan-board) || fail 'read the Plan board Add-on container on the updated release'
+[[ -n $addon_id && $(docker inspect -f '{{.Config.Image}}' "$addon_id") == "$plan_board" ]] || fail 'the updated release runs the Plan board Add-on from the image it pins by digest'
+if grep -Ei 'compose build|\[\+\] Building' .gtmworks-addon.log; then fail 'the updater pulls the Plan board Add-on and builds nothing'; fi
+! publishes_host_port "$addon_id" || fail 'the Plan board Add-on publishes no host port on the updated release'
+plan_board_check gate http://localhost:3000 || { docker logs --tail 80 "$addon_id"; docker logs --tail 80 "$(compose ps -q web)"; fail 'the Plan board Add-on behind gtmworks'"'"'s gate on the updated release'; }
+echo "release-update: the Plan board Add-on $pinned_version runs from $plan_board on the updated release"
 }
 
 # #1096 on a second update from published v0.3.0, the last release whose people could move the main mark off the Company's
@@ -2376,7 +2397,7 @@ FROM localhost:5000/gtmworks:0.0.0-ci
 COPY --chown=node:node install-failing-migration.sql /app/install/supabase/migrations/99999999999999_failure.sql
 DOCKERFILE
 failing=$(publish 0.0.1-failing) || fail 'push the release whose update fails'
-node scripts/release-assets.mjs "$failing" release-failing "$sandbox" || fail 'the release files whose update fails'
+node scripts/release-assets.mjs "$failing" release-failing "$sandbox" "$plan_board" || fail 'the release files whose update fails'
 echo "the release whose update fails: $failing"
 cd "$dir"
 # A failed update: its migration fails, the release it runs keeps serving, and nothing of a sandbox is begun: no
@@ -2406,7 +2427,7 @@ previous_engine_files || fail_update "the failed update leaves the previous rele
 # exits non-zero with no migration applied and the release it runs keeps serving.
 applied=$(db -c 'select count(*) from gtmworks_install.schema_migrations') || fail 'read the applied migrations'
 unpulled="localhost:5000/gtmworks-sandbox@sha256:$(printf '%064d' 0)"
-( cd "$root" && node scripts/release-assets.mjs "$first" release-no-sandbox "$unpulled" ) || fail 'the release files whose sandbox image cannot be pulled'
+( cd "$root" && node scripts/release-assets.mjs "$first" release-no-sandbox "$unpulled" "$plan_board" ) || fail 'the release files whose sandbox image cannot be pulled'
 cp "$root/release-no-sandbox/docker-compose.install.yml" "$root/release-no-sandbox/install.sh" . || fail 'the release files whose sandbox image cannot be pulled in place'
 if sh install.sh update > update.log 2>&1; then fail_update 'the update whose sandbox image cannot be pulled must fail'; fi
 grep -Fq "Pulling the work sandbox image: $unpulled" update.log || fail_update 'the update tries to pull the sandbox image'
@@ -2600,7 +2621,7 @@ LABEL org.gtmworks.check=0.0.2
 DOCKERFILE
 other_sandbox=$(publish_sandbox 0.0.2-ci) || fail 'push another work sandbox image'
 [[ $other_sandbox != "$sandbox" ]] || fail 'the other work sandbox image has its own digest'
-( cd "$root" && node scripts/release-assets.mjs "$fourth" release-engines "$other_sandbox" ) || fail 'the release files that pin another Engine image'
+( cd "$root" && node scripts/release-assets.mjs "$fourth" release-engines "$other_sandbox" "$plan_board" ) || fail 'the release files that pin another Engine image'
 cp "$root/release-engines/docker-compose.install.yml" "$root/release-engines/install.sh" . || fail 'the release files that pin another Engine image in place'
 sh install.sh update || fail 'update every Company Engine'
 main_agent_plugin_settled || fail "the main Agent's plugin is offered on every Company after the update"
@@ -2673,6 +2694,20 @@ if grep -Ei 'compose build|\[\+\] Building' one-line.log; then fail 'the one lin
 grep -Fx 'http://gateway:8080/api/health 200' one-line.log || fail 'the install health probe returns 200'
 cd "$dir"
 probe 'after the one line'
+# #1546: the release files run the Plan board Add-on's published image, pinned by digest, with no build. The updater's
+# step (install.sh addon) pulls and starts it on this release install, and its row records the version as the updater
+# writes it (scripts/get.sh), so every later run of the line, update and going back starts it again.
+[[ $(plan_board_image_tag) == "$plan_board" ]] || fail 'the release runs the Plan board Add-on image it pins'
+if grep -E '^ +build:' docker-compose.install.yml; then fail 'the release builds nothing'; fi
+{ sh install.sh addon plan-board || fail 'the updater'"'"'s step installs the Plan board Add-on on a release install'; } 2>&1 | tee one-line-addon.log
+if grep -Ei 'compose build|\[\+\] Building' one-line-addon.log; then fail 'the release pulls the Plan board Add-on and builds nothing'; fi
+addon_version=${plan_board%@*}
+addon_version=${addon_version##*:}
+[[ $(tail -n 1 one-line-addon.log) == "$addon_version" ]] || fail "the release install runs the Plan board Add-on $addon_version"
+db -c "insert into public.install_addons(addon,version,state) values('plan-board','$addon_version','done') on conflict (addon) do update set version=excluded.version,state='done';" > /dev/null \
+  || fail 'record the Plan board Add-on as the updater does'
+plan_board_runs() { local id; id=$(compose ps -q --status running plan-board) && [[ -n $id && $(docker inspect -f '{{.Config.Image}}' "$id") == "$plan_board" ]]; }
+plan_board_runs || fail 'the release install runs the Plan board Add-on from the image it pins by digest'
 checksum=$(sha256sum < .env.install)
 echo ".env.install sha256 after the first run: $checksum"
 db -c "with e as (insert into public.company_engines (id,address,key_encrypted) values ('00000000-0000-4000-8000-000000000234','http://gtmworks-engine-first:8642','one-line-probe') returning id) insert into public.companies (id,slug,name,engine_id) select '00000000-0000-4000-8000-000000000238','one-line-probe','Kept by the line',id from e;" || fail 'insert the probe'
@@ -2736,6 +2771,8 @@ grep -Fx "gtmworks v0.0.1 is running: $next" "$RUNNER_TEMP/update.log" || fail '
 grep -Fx "To go back to v0.0.0: gtmworks restore '$archive' --version v0.0.0" "$RUNNER_TEMP/update.log" || fail 'the update prints the command to go back'
 [[ $(cat .install-release) == "$next" && $(cat .gtmworks-version) == v0.0.1 && $(web_image) != "$old_image" ]] || fail 'the update runs v0.0.1'
 [[ $(db -c "select to_regclass('gtmworks_install.release_update_probe') is not null") == t ]] || fail 'the v0.0.1 migration applied'
+grep -Fx "The plan-board Add-on runs, version $addon_version." "$RUNNER_TEMP/update.log" || fail 'the release update starts the Plan board Add-on again'
+plan_board_runs || fail 'the release update runs the Plan board Add-on from the image it pins by digest'
 probe 'after gtmworks update'
 echo "find $dir ! -user $(id -u):"
 owners=$(owned_by_others "$dir")
@@ -2754,7 +2791,7 @@ FROM localhost:5000/gtmworks:0.0.1-ci
 RUN printf '%s\n' 'create table public.update_should_rollback(value integer);' 'select 1 / 0;' > /app/install/supabase/migrations/99999999999999_failure.sql
 DOCKERFILE
 failing=$(publish 0.0.2-ci) || fail 'push the failing release image'
-(cd "$workspace" && node scripts/release-assets.mjs "$failing" "$releases/v0.0.2" "$sandbox") || fail 'failing release files'
+(cd "$workspace" && node scripts/release-assets.mjs "$failing" "$releases/v0.0.2" "$sandbox" "$plan_board") || fail 'failing release files'
 old_web=$(compose ps -q web)
 if gtmworks update --version v0.0.2 --no-backup > "$RUNNER_TEMP/failed-update.log" 2>&1; then cat "$RUNNER_TEMP/failed-update.log"; fail 'the failing update must exit non-zero'; fi
 cat "$RUNNER_TEMP/failed-update.log"
@@ -2918,7 +2955,7 @@ RUN echo 'create table gtmworks_install.broken_release_probe(id integer);' > /ap
  && echo 'process.exit(1);' > /app/scripts/web-server.mjs
 DOCKERFILE
 broken=$(publish 0.0.2-ci) || fail 'push the broken release image'
-(cd "$workspace" && node scripts/release-assets.mjs "$broken" "$releases/v0.0.2" "$sandbox") || fail 'the broken release files'
+(cd "$workspace" && node scripts/release-assets.mjs "$broken" "$releases/v0.0.2" "$sandbox" "$plan_board") || fail 'the broken release files'
 echo '[{"tag_name":"v0.0.0"},{"tag_name":"v0.0.1"},{"tag_name":"v0.0.2"}]' > "$releases/releases.json"
 [[ $(owner request) == requested ]] || fail "the Owner's request for the broken release"
 if gtmworks updater; then cat .gtmworks-updater.log; fail 'the update to the broken release must fail'; fi
@@ -2935,7 +2972,7 @@ FROM localhost:5000/gtmworks:0.0.1-ci
 RUN echo 'create table gtmworks_install.auto_update_probe(id integer);' > /app/install/supabase/migrations/99999999999999_auto_update_probe.sql
 DOCKERFILE
 later=$(publish 0.0.3-ci) || fail 'push the next good release image'
-(cd "$workspace" && node scripts/release-assets.mjs "$later" "$releases/v0.0.3" "$sandbox") || fail 'the next good release files'
+(cd "$workspace" && node scripts/release-assets.mjs "$later" "$releases/v0.0.3" "$sandbox" "$plan_board") || fail 'the next good release files'
 echo '[{"tag_name":"v0.0.0"},{"tag_name":"v0.0.1"},{"tag_name":"v0.0.2"},{"tag_name":"v0.0.3"}]' > "$releases/releases.json"
 gtmworks auto-update on || fail 'gtmworks auto-update on'
 db -c "update public.install_updates set auto_checked_at=now() - interval '2 hours'" > /dev/null || fail 'the hour since the last check'
@@ -3114,7 +3151,7 @@ FROM localhost:5000/gtmworks:0.0.0-ci
 COPY --chown=node:node install-dropping-cutover.sql /app/install/supabase/migrations/99999999999999_backup_before_drop_cutover.sql
 DOCKERFILE
 dropping=$(publish 0.0.5-dropping) || fail 'push the release whose cutover drops a table'
-( cd "$root" && node scripts/release-assets.mjs "$dropping" release-dropping "$sandbox" ) || fail 'the release files whose cutover drops a table'
+( cd "$root" && node scripts/release-assets.mjs "$dropping" release-dropping "$sandbox" "$plan_board" ) || fail 'the release files whose cutover drops a table'
 dropped() { db -c "select to_regclass('public.backup_before_drop') is null and exists(select 1 from gtmworks_install.schema_migrations where name='99999999999999_backup_before_drop_cutover.sql')"; }
 web=$(compose ps -q web) worker=$(compose ps -q worker) engine=$(docker ps -q --filter 'name=^gtmworks-engine-first$') sandbox_id=$(docker ps -q --filter 'name=^gtmworks-sandbox-first$')
 [[ -n $engine && -n $sandbox_id ]] || fail 'this release runs the first Engine and its sandbox before the update that drops a table'

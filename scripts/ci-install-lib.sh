@@ -117,6 +117,8 @@ backed_up_before_drop() { if grep -qx 'The backup passed its check.' "$1"; then 
 # The app image a source install runs, from its compose file's `web` service: CI loads the run's one build under this
 # tag and the release areas tag their test releases from it, so a tag change is made in that file alone (#411).
 web_image_tag() { sed -n '/^  web:$/,/^  [a-z]/s/^    image: //p' docker-compose.install.yml | head -n 1; }
+# The tag a source install builds the Plan board Add-on's image under (#1366), which the release areas publish (#1546).
+plan_board_image_tag() { sed -n '/^  plan-board:$/,/^  [a-z]/s/^    image: //p' docker-compose.install.yml | head -n 1; }
 # The data a backup must bring back (#349), written and read through the engine contract inside the installed web
 # container: a line of an Agent's SOUL.md and each Company's knowledge live only in the Engine's volume, not in the
 # database, so the backup area writes them before its archive and reads them back after the restore.
@@ -213,6 +215,16 @@ complete_setup() {
     -e APP_ORIGIN=http://localhost:3000 \
     node:22.14.0-alpine3.21 node --input-type=module - < scripts/check-install-proxy.mjs && main_agent_plugin_settled
 }
+# The Plan board Add-on driven through gtmworks's gate as first run's Owner (scripts/check-install-plan-board.mjs), step $1
+# (request or gate) on the app origin $2; the rest are docker run options, such as the proxy area's certificate. The proxy
+# area runs it on a source install, release-update on a release install it updated (#1546).
+plan_board_check() {
+  local step=$1 origin=$2
+  shift 2
+  docker run --rm -i --network host "$@" --env-file <(grep -E '^(NEXT_PUBLIC_SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY)=' .env.install) \
+    -e PLAN_BOARD_STEP="$step" -e APP_ORIGIN="$origin" -e SIGN_IN_EMAIL=proxy-owner@example.com -e SIGN_IN_PASSWORD=proxy-owner-password \
+    node:22.14.0-alpine3.21 node --input-type=module - < "$root/scripts/check-install-plan-board.mjs"
+}
 # What an Agent was told, and the sign-in its Company made, written in an Engine's own data before an update (#385,
 # #483): the code word $3 in the memory of profile $2 on the Engine container $1, and a Claude sign-in on that Engine.
 # The release areas write them on the release they update and read them back after it (scripts/check-install-update.mjs).
@@ -275,6 +287,18 @@ publish() { docker push -q "localhost:5000/gtmworks:$1" > /dev/null && docker im
 # The work sandbox image the source install built (or CI loaded), pushed beside the app image so a release file pins it
 # as the app image is pinned (#392, ADR 0020).
 publish_sandbox() { docker push -q "localhost:5000/gtmworks-sandbox:$1" > /dev/null && docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "localhost:5000/gtmworks-sandbox:$1" | grep -m 1 '^localhost:5000/gtmworks-sandbox@'; }
+# The Plan board Add-on's image, built from its folder as a source install builds it and pushed under the catalogue's
+# version, named by tag and digest as the release workflow pins the published one (#1546).
+publish_plan_board() {
+  local version
+  version=$(node --input-type=module -e "const {catalogueAddon}=await import('./lib/addons.mjs'); console.log(catalogueAddon('plan-board')?.version ?? '')")
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  docker image inspect "$(plan_board_image_tag)" > /dev/null 2>&1 || docker build -q -t "$(plan_board_image_tag)" addons/plan-board > /dev/null || return 1
+  docker tag "$(plan_board_image_tag)" "localhost:5000/gtmworks-plan-board:$version" || return 1
+  docker push -q "localhost:5000/gtmworks-plan-board:$version" > /dev/null || return 1
+  docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "localhost:5000/gtmworks-plan-board:$version" \
+    | sed -n "s#^localhost:5000/gtmworks-plan-board@#localhost:5000/gtmworks-plan-board:$version@#p" | head -n 1
+}
 # The fixed commits of main the release areas update from, each named once (#423). The release before the Engines (spec
 # #378, C1): the update and previous-archive areas. The release before the work sandbox, the commit spec #389's branch
 # last merged (#472): the sandbox-update and staged-update areas. Not origin/main or a pull request's base: once a spec
@@ -357,13 +381,15 @@ publish_releases() {
   # an area may make its releases before it installs anything.
   docker tag gtmworks-work-sandbox:local localhost:5000/gtmworks-sandbox:0.0.0-ci || fail 'tag the work sandbox image'
   sandbox=$(publish_sandbox 0.0.0-ci) || fail 'push the work sandbox image'
-  node scripts/release-assets.mjs "$first" release-first "$sandbox" || fail 'this release files'
+  # And the Plan board Add-on's image (#1546); `plan_board` stays set for the area's later releases too.
+  plan_board=$(publish_plan_board) && [[ -n $plan_board ]] || fail 'push the Plan board Add-on image'
+  node scripts/release-assets.mjs "$first" release-first "$sandbox" "$plan_board" || fail 'this release files'
   docker build -q -t localhost:5000/gtmworks:0.0.1-ci - > /dev/null <<'DOCKERFILE' || fail 'build the next release image'
 FROM localhost:5000/gtmworks:0.0.0-ci
 RUN echo 'create table gtmworks_install.release_update_probe(id integer);' > /app/install/supabase/migrations/99999999999998_release_update_probe.sql
 DOCKERFILE
   next=$(publish 0.0.1-ci) || fail 'push the next release image'
-  node scripts/release-assets.mjs "$next" release-next "$sandbox" || fail 'next release files'
+  node scripts/release-assets.mjs "$next" release-next "$sandbox" "$plan_board" || fail 'next release files'
 }
 # A release whose work sandbox does not start, as release-broken-sandbox files: this release with a sandbox image that
 # exits at once (broken_sandbox). The staged-update and sandbox-rollback areas update to it (#504); publish_releases runs
@@ -374,7 +400,7 @@ FROM $sandbox
 ENTRYPOINT ["sh","-c","echo this work sandbox does not start >&2; exit 1"]
 DOCKERFILE
   broken_sandbox=$(publish_sandbox 0.0.3-broken) || fail 'push the work sandbox image that does not start'
-  ( cd "$root" && node scripts/release-assets.mjs "$first" release-broken-sandbox "$broken_sandbox" ) || fail 'the release files whose work sandbox does not start'
+  ( cd "$root" && node scripts/release-assets.mjs "$first" release-broken-sandbox "$broken_sandbox" "$plan_board" ) || fail 'the release files whose work sandbox does not start'
 }
 # A release whose Engine does not start, as release-broken-engine files: this release with an Engine image that holds no
 # Hermes. The staged-update area updates the release before the work sandbox to it, and the update area the release
@@ -387,7 +413,7 @@ FROM localhost:5000/gtmworks:0.0.0-ci
 RUN sed -i '0,/^\( *image:\).*/s//\1 gtmworks-engine-broken:0.0.4/' /app/install/scripts/engine-template.yml
 DOCKERFILE
   broken_engine=$(publish 0.0.4-broken-engine) || fail 'push the release whose Engine does not start'
-  ( cd "$root" && node scripts/release-assets.mjs "$broken_engine" release-broken-engine "$sandbox" ) || fail 'the release files whose Engine does not start'
+  ( cd "$root" && node scripts/release-assets.mjs "$broken_engine" release-broken-engine "$sandbox" "$plan_board" ) || fail 'the release files whose Engine does not start'
 }
 # Every file of an install belongs to the user who ran it. Only a Docker whose `--user $(id -u)` is that same user can show
 # it: ./ci.sh install, whose Docker machine sits inside rootless Docker, sets INSTALL_LANE_FOREIGN_OWNER and the check is

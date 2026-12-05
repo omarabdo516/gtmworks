@@ -553,10 +553,20 @@ its two files from that release. CI points both at local test releases instead w
 `GTMWORKS_GET` (the address of main's `get.sh`, read for a build whose image carries none); `scripts/get.sh`
 describes them.
 
+A tag `plan-board-vX.Y.Z` publishes the Plan board Add-on's image
+`ghcr.io/growthmora/gtmworks-plan-board:X.Y.Z` for both platforms, from a commit
+proven the same way and whose `addons/plan-board/package.json` is version `X.Y.Z`;
+a re-run of a published version builds and tags nothing. A gtmworks release pins
+the Add-on version gtmworks's catalogue offers (`lib/addons.mjs`) by digest, and
+fails before building anything while that version is not published, so a new
+Add-on version is tagged before the gtmworks release that offers it: until it is,
+`main` stops publishing too.
+
 The first push creates the package `ghcr.io/growthmora/gtmworks` **private**, and
 nothing in the workflow can change that. Its owner makes it public once: on GitHub,
 open the package's **Package settings**, choose **Change visibility** and set it to
-**Public**. Until then a release's install test stops on its anonymous read, and
+**Public**, and the same for `gtmworks-sandbox` and `gtmworks-plan-board`. Until then
+a release's install test stops on its anonymous read, and
 `stable`, `latest` and the GitHub Release are not published; afterwards, re-run that
 workflow run's failed jobs.
 

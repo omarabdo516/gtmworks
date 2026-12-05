@@ -55,6 +55,10 @@ COPY --from=build --chown=node:node /app/scripts/install.sh /app/scripts/get.sh 
 # local or CI build has none.
 ARG GTMWORKS_SANDBOX_IMAGE=
 RUN if [ -n "$GTMWORKS_SANDBOX_IMAGE" ]; then printf '%s\n' "$GTMWORKS_SANDBOX_IMAGE" > ./release-source/sandbox-image; fi
+# The Plan board Add-on's image this release pins (#1546), by tag and digest: the release workflow reads the version from
+# lib/addons.mjs, checks it is published (plan-board-vX.Y.Z) and passes it here, so a main build's install files pin it.
+ARG GTMWORKS_PLAN_BOARD_IMAGE=
+RUN if [ -n "$GTMWORKS_PLAN_BOARD_IMAGE" ]; then printf '%s\n' "$GTMWORKS_PLAN_BOARD_IMAGE" > ./release-source/plan-board-image; fi
 USER node
 EXPOSE 3000
 CMD ["node", "scripts/web-server.mjs"]

@@ -445,7 +445,7 @@ test('the install job refuses to update a real previous-release install, with on
  ]) assert.ok(stable.indexOf(text)>updated,text);
  assert.match(stable,/if ! grep -Fxq 20270509000000_good_morning_routine\.sql <<< "\$applied"; then\n  morning_job=yes/);
  assert.match(stable,/\[\[ \$stable != v0\.3\.0 \|\| \$morning_job == yes \]\]/);
- assert.match(releaseArea,/\n  stable_release_update "\$wanted"\ndone\ncd "\$root"\nreset_install [^\n]*\nmain_mark_put_back\n/,'release-update runs #1096 after its updates');
+ assert.match(releaseArea,/\n  stable_release_update "\$wanted"\ndone\nrelease_plan_board\ncd "\$root"\nreset_install [^\n]*\nmain_mark_put_back\n/,'release-update runs #1546 on the last update, then #1096 after its updates');
  // #1096 from v0.3.0, which has not applied the cutover that puts the mark back: refused while no Agent is on the Company's
  // own profile, then put back and logged once.
  assert.match(mainMark,/stable_release_install v0\.3\.0\n/);

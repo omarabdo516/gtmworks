@@ -1,0 +1,6 @@
+{
+ "issue": 1546,
+ "date": "2026-12-05",
+ "en": { "title": "The Plan board opens on every gtmworks you install with one line", "body": "A gtmworks installed or updated from a release now carries the Plan board Add-on, so an Administrator installs it from Settings › Add-ons and it opens there as it does on a gtmworks built from its source." },
+ "ar": { "title": "بورد الخطة بيفتح على أي gtmworks منزّل بسطر واحد", "body": "الـgtmworks اللي بتنزّله أو تحدّثه من إصدار بقى معاه إضافة بورد الخطة، فالأدمن بينزّلها من الإعدادات › الإضافات وبتفتح عنده زي ما بتفتح على gtmworks متبني من الكود بتاعه." }
+}
