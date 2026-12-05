@@ -8152,6 +8152,20 @@ end $$;
 ALTER FUNCTION public.pinned_run_note(conversation uuid, message_key uuid, c uuid, person uuid) OWNER TO postgres;
 
 --
+-- Name: plan_board_on(uuid); Type: FUNCTION; Schema: public; Owner: postgres
+--
+
+CREATE FUNCTION public.plan_board_on(c uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO ''
+    AS $$
+ select exists(select 1 from public.company_addons a join public.install_addons i on i.addon=a.addon and i.version is not null
+  where a.company_id=c and a.addon='plan-board' and a.turned_on);
+$$;
+
+ALTER FUNCTION public.plan_board_on(c uuid) OWNER TO postgres;
+
+--
 -- Name: plan_board_visited(text); Type: FUNCTION; Schema: public; Owner: postgres
 --
 
@@ -20113,6 +20127,13 @@ GRANT ALL ON FUNCTION public.pin_run_tools(conversation uuid, message_key uuid, 
 --
 
 REVOKE ALL ON FUNCTION public.pinned_run_note(conversation uuid, message_key uuid, c uuid, person uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION plan_board_on(c uuid); Type: ACL; Schema: public; Owner: postgres
+--
+
+REVOKE ALL ON FUNCTION public.plan_board_on(c uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.plan_board_on(c uuid) TO plan_board;
 
 --
 -- Name: FUNCTION plan_board_visited(s text); Type: ACL; Schema: public; Owner: postgres

@@ -9,9 +9,11 @@ import { firstLabels, isColour } from './labels.mjs';
 import { isZone, nextDue, reminders, repeats } from './dates.mjs';
 
 // The Plan board's data (#1367, ADR 0045 item 2): a schema of its own in gtmworks's database, `plan_board`, reached by the
-// Add-on's own role, which reaches nothing of gtmworks's but the Companies its rows belong to. So a backup of the install
-// holds the boards and a restore puts them back. Its tables are made by its own migrations (./migrations), each applied
-// once, in name order, when the container starts; every table they make is on supabase/register.json under the Add-on.
+// Add-on's own role, which reaches nothing of gtmworks's but the Companies its rows belong to, and whether the Plan board
+// is still on for one (public.plan_board_on, asked in each person's transaction but a snapshot read; erase says why). So
+// a backup of the install holds the boards and a restore puts them back. Its tables are made by its own migrations
+// (./migrations), each applied once, in name order, when the container starts; every table they make is on
+// supabase/register.json under the Add-on.
 //
 // A board holds lists and Plan cards (#1368, spec #1365), and every change people make is written to the board's
 // activity in the same transaction as the change itself, with who made it, when, and the values before and after. Every
@@ -28,6 +30,11 @@ import { isZone, nextDue, reminders, repeats } from './dates.mjs';
 // its Plan cards, moves, sorts or archives all its cards, and sets its colour, collapse, pin, card limit and who watches
 // it; each act is an activity entry, and an act that changes each card is an entry for each card.
 const here=dirname(fileURLToPath(import.meta.url));
+/**
+ * A Company's lock, which a person's transaction takes shared and erase takes alone (#1628): the key of the advisory lock
+ * on the Company the query's first value names.
+ */
+const companyLock="hashtextextended('plan_board company '||$1::text,0)";
 const migrationsAt=join(here,'migrations');
 
 /** @typedef {{id:string,name:string,madeAt:string}} Board */
@@ -352,9 +359,12 @@ export function boardStore(url) {
   * A transaction in a Company: the database lets it reach that Company's rows alone (the policies of the Add-on's
   * tables), and each query names the Company too. The changes it recorded are sent once it has committed, never before.
   * `snapshot` reads every query from one view of the database (a board and the newest of its changes it holds).
-  * @template T @param {string} company @param {(db:Connection)=>Promise<T>} work @param {{snapshot?:boolean}} [options] @returns {Promise<T>}
+  * Every other transaction is `fenced` (#1628): it holds the Company's lock shared and goes on only while the Plan board
+  * is on for the Company (erase says why). A snapshot is read only, so it leaves nothing behind for the fence to keep
+  * out; the Add-on's own work, not a person's, leaves it out too (remind).
+  * @template T @param {string} company @param {(db:Connection)=>Promise<T>} work @param {{snapshot?:boolean,fenced?:boolean}} [options] @returns {Promise<T>}
   */
- const inCompany=async(company,work,{snapshot=false}={})=>{
+ const inCompany=async(company,work,{snapshot=false,fenced=!snapshot}={})=>{
   const client=await pool.connect();
   /** @type {Change[]} */
   const changes=[];
@@ -364,6 +374,11 @@ export function boardStore(url) {
   try {
    await client.query(snapshot?'begin isolation level repeatable read read only':'begin');
    await client.query("select set_config('plan_board.company',$1,true)",[company]);
+   if(fenced) {
+    await client.query(`select pg_advisory_xact_lock_shared(${companyLock})`,[company]);
+    // Turned off since the gate let the request through: the gate's own answer now, the missing page.
+    if(!(await client.query('select public.plan_board_on($1::uuid) as "on"',[company])).rows[0].on) throw notFound();
+   }
    // A board this transaction locked takes its place in the board's line (takeTurn), in the order it was locked.
    const took=(/** @type {string} */ board)=>{ if(!turns.has(board)) turns.set(board,takeTurn(board)); };
    const done=await work({query:async(text,values)=>(await client.query(text,values)).rows,changes,turns,took});
@@ -930,7 +945,8 @@ export function boardStore(url) {
    * them as a notification once notifications come (#1377); until then it is recorded. A due date more than a day gone
    * (a reminder set on an old card, or an Add-on stopped for longer) is not reminded of: a reminder is for what is still
    * to be done soon, and a day late it is noise. One Company that fails is written to the log and the next ones are
-   * still visited. @returns {Promise<number>} reminders recorded
+   * still visited. It is the Add-on's own work, not a person's, so it is not fenced (erase): it records only what the cards
+   * already there say, and a card erased takes its reminders with it. @returns {Promise<number>} reminders recorded
    */
   async remind() {
    const companies=(await pool.query('select company_id from plan_board.companies')).rows.map(row=>row.company_id);
@@ -942,7 +958,7 @@ export function boardStore(url) {
      from plan_board.cards c join plan_board.lists l on l.id=c.list_id
      where c.company_id=$1 and c.reminder is not null and not c.complete and c.archived_at is null and l.archived_at is null
       and c.due_at<=now()+c.reminder*interval '1 minute' and c.due_at>now()-interval '1 day'
-     on conflict (card_id,due_at) do nothing returning id`,[company])).length); }
+     on conflict (card_id,due_at) do nothing returning id`,[company])).length,{fenced:false}); }
     catch(error) { console.error(`Recording reminders failed for a Company: ${/** @type {Error} */(error).message}`); }
    }
    return recorded;
@@ -1168,15 +1184,27 @@ export function boardStore(url) {
    * Deletes each Company's boards an Administrator asked to delete (#1367, public.addon_erasures): the boards made before
    * the request, so a board made after the Add-on was installed again stays, and marks it erased with how many went.
    * gtmworks only records the request; this role, which owns the boards, deletes them. @returns {Promise<number>} requests done
+   *
+   * The writes already let through are fenced by a lock, not swept for again (#1628). The gate lets a request through
+   * while the Plan board is on, and the request may reach the database only after the Administrator turned it off and
+   * this erased the Company: its board, setting or activity would then stay, and come back on a reinstall. A second
+   * sweep cannot know when the last such request is done (it may wait on a board's lock, or come through the gate late),
+   * so instead every person's transaction (inCompany, fenced) takes the Company's lock shared and asks the database
+   * whether the Plan board is still on for the Company, and this takes the same lock alone before it deletes anything:
+   * - a transaction that held it first is waited for, and what it wrote is dated (its transaction's time) before it
+   *   asked, so before the Company was turned off and before the request: it is deleted with the rest. That holds because
+   *   the turn-off commits before the request is made (public.delete_addon_data refuses while the Plan board is on);
+   * - one that takes it after is refused, the Company being off, as the gate now refuses it. A reinstall therefore starts
+   *   empty; a request that waits past a reinstall too finds the Plan board on, and writes as a request let through then.
+   * The lock is the Company's alone: another Company's people wait for nothing.
    */
   async erase() {
    const client=await pool.connect();
    try {
     await client.query('begin');
-    const {rows}=await client.query("select id from public.addon_erasures where addon='plan-board' and erased_at is null order by id for update skip locked");
-    // A board whose insert began before the request may not have committed yet: the lock waits for every insert under
-    // way, so the delete below sees it.
-    if(rows.length) await client.query('lock table plan_board.boards in share mode');
+    const {rows}=await client.query("select id,company_id from public.addon_erasures where addon='plan-board' and erased_at is null order by company_id for update skip locked");
+    // Each Company's lock, alone (above): every write under way for it is done first, and none starts until this commits.
+    for(const row of rows) await client.query(`select pg_advisory_xact_lock(${companyLock})`,[row.company_id]);
     for(const row of rows) {
      // The boards' policies let a transaction reach one Company's rows at a time: this request's. A board's lists, Plan
      // cards and activity go with it.
