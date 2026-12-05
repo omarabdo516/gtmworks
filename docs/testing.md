@@ -232,12 +232,18 @@ A manual run (`gh workflow run ci.yml`) runs what its own bullet in the list bel
   `tests/clock.mjs` in the runner's own zone (`sidebar.test.mjs`), so the same check meets a different midnight in each
   zone. A change to the workflow or its test runs it on its own pull request.
 
-No job of the full check has a time limit of its own (#1558, Omar, 2026-12-04), so a job is never cancelled for being
-slow: a slow run is not a wrong one. Until then each job had a limit near its own minutes (#410), and on 2026-12-04 that
-limit ended healthy install areas and emptied the merge queue (#1446). What ends a job that hangs is GitHub's own limit
-for a job, six hours; such a job ends as cancelled or failed, and `check` is red either way. `tests/ci-budgets.test.mjs`
-fails when a job of the full check is given a limit. The jobs outside the full check keep their own, written in
-`.github/workflows/ci.yml` and nowhere else.
+Every job has a time limit (#1635). A job of the full check has a ceiling for a hang, not a limit near its own time:
+well clear of the slowest green run of any job on `main`, so a job is never cancelled for being slow: a slow run is not
+a wrong one (#1558, Omar, 2026-12-04). Until then each job had a limit near its own minutes (#410), and on 2026-12-04
+that limit ended healthy install areas and emptied the merge queue (#1446). With no limit at all GitHub's own, six
+hours, applied: on 2026-12-05 a hung `fast` job of a push to `main` held every later push to `main` behind it in its
+concurrency group, each cancelled before a job started, and a hung job in a group of the merge queue would hold every
+pull request behind it as long (#1635). A job that reaches its ceiling ends as cancelled, and `check` is red.
+`tests/ci-budgets.test.mjs` fails when a job has no limit, or a job of the full check has one under the ceiling. Each
+limit is written in `.github/workflows/ci.yml` and nowhere else. Inside `fast`, `scripts/ci-fast.mjs` has a limit of
+its own that ends before the job's: a step still running then is stopped and red, and the job's log lists
+the processes still running under it, so a hung test file is named, which the six-hour run's log could not do, since
+a step's output is printed when it ends.
 
 A pull request that changes only screens runs the fast job with its component tests; its look is held to the design
 system and checked once at delivery, with no screenshot compared in CI (#805). A change to the journeys'

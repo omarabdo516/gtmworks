@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { choose, outputLine, run, steps } from '../scripts/ci-fast.mjs';
+import { choose, outputLine, run, stepLimit, steps } from '../scripts/ci-fast.mjs';
 
 // The fast job (#258, spec #255 D1): static, unit and component tests run as parallel steps of one command, and each
 // step reports its own result, so a red lint leaves the rest green and readable.
@@ -174,4 +174,44 @@ test('a chosen step keeps the discovery gate before it', () => {
   assert.deepEqual(names(['node', 'lint']), ['discovery', 'lint', 'node']);
   assert.deepEqual(names(['lint']), ['discovery', 'lint']);
   assert.deepEqual(names(undefined), steps.map(step => step.name));
+});
+
+// #1635: on 2026-12-05 the node step of a push to main hung for six hours, and its log named no test file, since a step's
+// output is printed when it ends. A step that outlives its limit is stopped and red, and its log shows what still ran.
+test('a step past its limit is stopped and red, naming the processes still running under it, and the others finish', async t => {
+  const { execFileSync } = await import('node:child_process');
+  // A child in a session of its own that ignores SIGTERM and keeps the step's output open, as a stray test process can;
+  // it is left to the runner's own cleanup, not waited for, and removed here.
+  const stray = `ci-fast-stray-${process.pid}`;
+  t.after(() => { try { execFileSync('pkill', ['-KILL', '-f', stray]); } catch {} });
+  const { written, write } = quiet();
+  const started = Date.now();
+  const results = await run([
+    { name: 'node', command: `echo "tests/stuck.test.mjs started"; setsid bash -c 'trap "" TERM; while :; do sleep 0.2; done; # ${stray}' & exec bash -c 'trap "" TERM; while :; do sleep 0.2; done; # stuck-step'` },
+    { name: 'lint', command: 'echo linted' },
+  ], { write, env: {}, limit: 1000 });
+  assert.ok(Date.now() - started < 15000, 'the run returns soon after the limit');
+  assert.deepEqual(results, [{ name: 'node', result: 'failure' }, { name: 'lint', result: 'success' }]);
+  const text = written.join('');
+  assert.match(text, /^fast node: still running 1 s after the run began, its limit: stopped\. What ran under it:$/m);
+  assert.match(text, /# stuck-step/);
+  assert.match(text, /tests\/stuck\.test\.mjs started/);
+});
+
+test('a slow gate leaves the steps after it less time, so no step outlives the run\'s limit', async () => {
+  const { write } = quiet();
+  const started = Date.now();
+  const results = await run([
+    { name: 'discovery', command: 'sleep 1.5', gate: true },
+    { name: 'node', command: 'exec sleep 30' },
+  ], { write, env: {}, limit: 2000 });
+  assert.deepEqual(results, [{ name: 'discovery', result: 'success' }, { name: 'node', result: 'failure' }]);
+  assert.ok(Date.now() - started < 3000, 'the node step is stopped at the run\'s limit, not a whole limit after the gate');
+});
+
+test('a step\'s limit ends before the fast job\'s, with room for the job\'s setup, so its listing reaches the log', async () => {
+  const { load } = await import('js-yaml');
+  const { jobs } = load(readFileSync('.github/workflows/ci.yml', 'utf8'));
+  // The setup before the steps (checkout, dependencies and the browser on a cache miss) took up to 4 minutes.
+  assert.ok(stepLimit / 60000 + 5 <= jobs.fast['timeout-minutes'], `${stepLimit / 60000} min of a step and its setup fit in the job's limit`);
 });

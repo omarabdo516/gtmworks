@@ -3,10 +3,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 
-// No job of the full check has a time limit of its own (#1558, Omar, 2026-12-04). Until then each had one near its own
-// minutes (#410: one and a half times the minutes measured, kept between 3 and 12), so a job that became slower was
-// cancelled and `check` was red. On 2026-12-04 that limit ended healthy install areas at 12 minutes and emptied the merge
-// queue (#1446): a slow run is not a wrong one. What ends a job that hangs is GitHub's own limit for a job, 360 minutes.
+// Every job has a time limit (#1635). A job of the full check has a ceiling for a hang, not a limit near its own minutes:
+// at least 30 minutes, which is more than twice the slowest green run of any of its jobs on main (the install areas, 13
+// minutes, runs 46802213098 to 47526002227), so a slow run is never cancelled (#1558, Omar, 2026-12-04: a limit of one and
+// a half times a job's minutes, #410, ended healthy install areas at 12 minutes and emptied the merge queue, #1446). Without
+// any limit GitHub's own, 360 minutes, applied: on 2026-12-05 a hung `fast` job of a push to main held every later push
+// to main behind it in the run's concurrency group for six hours, and a hung job in a group of the merge queue would hold
+// every pull request behind it as long (#1635).
+const hangCeiling = 30;
+const githubLimit = 360;
 // What the full check runs. `budgets` and `install-measure` are not part of it: they run on main and on a manual run.
 // `supabase-images` is not part of it either: it only warms a cache, never fails a run, and after a cache-key change it
 // pulls every Supabase image, so its limit is not one of the check's.
@@ -20,9 +25,17 @@ test('check needs only jobs of the full check, and every job of the full check i
   for (const name of [...(jobs.check.needs ?? []), 'check']) assert.ok(fullCheck.includes(name), `${name} is a job of the full check`);
 });
 
-test('no job of the full check has a time limit of its own, so a slow job is never cancelled', () => {
+test('every job has a time limit, so a hung job fails in minutes, not after GitHub\'s six hours', () => {
+  for (const [name, job] of Object.entries(jobs)) {
+    const limit = job['timeout-minutes'];
+    assert.ok(Number.isInteger(limit), `${name} carries a time limit`);
+    assert.ok(limit < githubLimit, `${name}'s limit is shorter than GitHub's own`);
+  }
+});
+
+test('a job of the full check has a ceiling for a hang, never a limit near its own time, and no workflow step has one', () => {
   for (const name of fullCheck) {
-    assert.equal(jobs[name]['timeout-minutes'], undefined, `${name} carries no time limit`);
+    assert.ok(jobs[name]['timeout-minutes'] >= hangCeiling, `${name}'s limit is at least ${hangCeiling} minutes, so a slow run is not cancelled`);
     for (const [index, step] of (jobs[name].steps ?? []).entries()) assert.equal(step['timeout-minutes'], undefined, `${name}: step ${index + 1} carries no time limit`);
   }
 });
