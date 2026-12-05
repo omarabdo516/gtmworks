@@ -573,6 +573,12 @@
     },
     "join_requests": {
      "why": "Members of the Company who asked to be on a Plan board, until one of its Admins answers (#1370)."
+    },
+    "board_stars": {
+     "why": "Which Plan boards each person starred (#1381), their own, so their starred boards come first in their list of boards."
+    },
+    "board_watchers": {
+     "why": "Who watches a Plan board, each person their own (#1381), for the notifications they are sent about it."
     }
    }
   }

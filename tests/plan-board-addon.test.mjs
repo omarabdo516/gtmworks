@@ -8,6 +8,8 @@ import { planBoardTokens, tokensFile } from '../scripts/plan-board-tokens.mjs';
 import { frameReader } from '../addons/plan-board/frames.mjs';
 import { planBoardServer, boardName } from '../addons/plan-board/app.mjs';
 import { Refused } from '../addons/plan-board/refused.mjs';
+import { activityKinds, boardSettings } from '../addons/plan-board/contract.mjs';
+import { mayAdd, mayComment } from '../addons/plan-board/db.mjs';
 
 // The Plan board Add-on (#1366, ADR 0045) as a running program: it answers only what came through gtmworks's gate, which
 // carries the install's gate key and who the person is, and gives the missing page to anything else, on a page, an API
@@ -436,4 +438,41 @@ test('a visitor, passed by the gate with no person, reads a public board\'s page
  // A visitor's standing never carries a person, and a person's never lacks one.
  assert.equal((await ask(`/b/${open.id}`,gate({'x-gtmworks-role':'visitor'}))).status,404);
  assert.equal((await ask(`/b/${open.id}`,gate({'x-gtmworks-person':''}))).status,404);
+});
+
+test('every kind of a board\'s activity is the database\'s list, and the Activity panel has a sentence for each in both catalogues (#1381)',()=>{
+ const migrations=readFileSync('addons/plan-board/migrations/0007_board_menu.sql','utf8');
+ const checked=[...migrations.matchAll(/add constraint activity_kind_check check \(kind in \(([^)]*)\)\)/g)].at(-1)[1];
+ assert.deepEqual([...checked.matchAll(/'([^']+)'/g)].map(match=>match[1]),[...activityKinds]);
+ const script=readFileSync('addons/plan-board/public/app.js','utf8');
+ const en=JSON.parse(readFileSync('addons/plan-board/messages/en.json','utf8'));
+ for(const kind of activityKinds) {
+  const key=new RegExp(`'${kind.replace('.','\\.')}': '([A-Za-z]+)'`).exec(script)?.[1];
+  assert.ok(key&&key in en,`${kind} has a sentence`);
+ }
+ // Each setting's every value has its words.
+ for(const [name,values] of Object.entries(boardSettings)) for(const value of values) if(typeof value==='string') assert.ok(new RegExp(`\\b${value}: '[A-Za-z]+'`).test(script),`${name} ${value}`);
+});
+
+test('who may comment and who may add members follow the board\'s settings, for every role (#1381)',()=>{
+ const settings=(/** @type {Record<string,unknown>} */ changed)=>({commenting:'members',addingMembers:'admins',companyEditing:false,showComplete:true,covers:true,cardCounts:false,cardAging:'off',...changed});
+ const board=(role,more={})=>({id:'b',name:'B',visibility:'company',role,member:role!==null,reads:true,closed:false,description:'',madeAt:'',madeBy:'',settings:settings({}),...more});
+ const by={person,company,role:'contributor'}, visitor={person:'',company,role:'visitor'};
+ const roles=['admin','member','observer',null];
+ const comments=(commenting,asker=by,more={})=>roles.map(role=>mayComment(board(role,{...more,settings:settings({commenting})}),asker));
+ assert.deepEqual(comments('disabled'),[false,false,false,false]);
+ assert.deepEqual(comments('members'),[true,true,false,false]);
+ assert.deepEqual(comments('observers'),[true,true,true,false]);
+ assert.deepEqual(comments('company'),[true,true,true,true]);
+ assert.deepEqual(comments('public'),[true,true,true,true]);
+ // A visitor has no person; nobody comments on a closed board or one they do not read.
+ assert.equal(mayComment(board(null,{visibility:'public',settings:settings({commenting:'public'})}),visitor),false);
+ assert.deepEqual(comments('company',by,{closed:true}),[false,false,false,false]);
+ assert.deepEqual(comments('company',by,{reads:false}),[false,false,false,false]);
+ // Adding members: Admins always; Members when the board says so, and only those on it; never on a closed board.
+ const adds=(addingMembers,more={})=>roles.map(role=>mayAdd(board(role,{...more,settings:settings({addingMembers})})));
+ assert.deepEqual(adds('admins'),[true,false,false,false]);
+ assert.deepEqual(adds('members'),[true,true,false,false]);
+ assert.equal(mayAdd(board('member',{member:false,settings:settings({addingMembers:'members'})})),false);
+ assert.deepEqual(adds('members',{closed:true}),[false,false,false,false]);
 });

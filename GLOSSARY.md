@@ -204,6 +204,18 @@ _Avoid_: Workspace visibility, sharing setting
 A link a board Admin makes for one Plan board, with the Board role it gives (Member or Observer, never Admin). Any Member of the Company who opens it joins the board; it works until the Admin deletes it. It is not an Invite link, which brings a new Person into the Company.
 _Avoid_: Invite link (the Company's), share link
 
+**Board setting / إعداد البورد**:
+A choice a board Admin makes for one Plan board about what it lets people do and what it shows: who may comment, who may add and remove its members, Company editing, the complete status on card fronts, card covers, card counts and card aging. It is not a Board feature, which turns a part of the board on or off.
+_Avoid_: board preference, Power-Up setting
+
+**Company editing / تعديل الشركة**:
+A Board setting: every Member of the Company who reads a Plan board that is not private may change it as a board Member does, and join it without asking. A Company Viewer stays an Observer.
+_Avoid_: Workspace editing, open board
+
+**Closed board / بورد مقفول**:
+A Plan board its Admin closed: everyone who read it still reads it, nobody changes it, and it leaves the list of boards for the closed ones. Its Admin reopens it or, only once it is closed, deletes it for good.
+_Avoid_: archived board, deleted board
+
 **Board feature / ميزة البورد**:
 A built-in part of a Plan board that its Admin turns on or off for that board, such as Custom Fields, Voting or the Map.
 _Avoid_: Power-Up, Add-on, plugin

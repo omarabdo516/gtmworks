@@ -68,8 +68,8 @@
     /** @type {{id:string,name:string,lists:any[],archivedLists:any[]}|null} */
     let board = null;
     // What is open on the board: the card composer (its list and where it adds), the list composer, the list whose
-    // name is being changed, the list whose menu is open, and Archived items.
-    let composer = null, draft = '', addingList = false, listDraft = '', renaming = null, menu = null, archivedOpen = false;
+    // name is being changed, and the list whose menu is open. The board menu's own state is with it, below.
+    let composer = null, draft = '', addingList = false, listDraft = '', renaming = null, menu = null;
     // Which panel of the open list menu shows (#1380): its acts, or one act's own panel; and the collapsed lists a Viewer
     // opened on this page for themselves.
     let panel = 'menu';
@@ -109,6 +109,7 @@
         if (behind) { behind = false; say(canChange ? '' : t('readOnly')); }
         if (composer && !listOf(composer.list)) composer = null;
         draw();
+        if (menuPanel === 'archived') readArchived();
         if (startCard) { openCard(startCard, { push: false }); startCard = undefined; }
         else if (opened && !cardOf(opened)) closeCard(false);
       }, error => {
@@ -200,8 +201,10 @@
         const message = inbox.shift();
         if (!(message.id > lastChange)) continue;
         lastChange = message.id;
+        // A Plan card changed is no longer old, for card aging (#1381), whoever changed it.
+        if (message.entry?.card) touch(message.entry.card, message.entry.at);
         // This page's own change is on it already.
-        if (message.own) { ownOnItsWay--; continue; }
+        if (message.own) { ownOnItsWay--; changed = true; continue; }
         if (waiting > 0) { stale = true; continue; }
         if (ownOnItsWay > 0) { inbox.length = 0; refresh(); return; }
         if (!apply(message)) { inbox.length = 0; refresh(); return; }
@@ -213,6 +216,8 @@
         if (opened && !cardOf(opened)) closeCard(false);
       }
     }
+    /** When a Plan card the page holds was last changed. */
+    const touch = (id, at) => { for (const list of board.lists) { const card = list.cards.find(one => one.id === id); if (card) card.touched = at; } };
     const byPosition = (one, other) => one.position - other.position;
     /**
      * One change of someone else's put on the board, as the store made it; false when the page cannot (a list restored
@@ -315,6 +320,23 @@
         case 'link.made': case 'link.deleted': case 'join.asked': case 'join.declined':
           if (shareOpen) readPeople();
           break;
+        // The board menu (#1381): its name, description and settings follow; a board closed or reopened, or whose
+        // Company editing changed, is drawn again for what it now lets the person do; one deleted is gone.
+        case 'board.renamed': board.name = after.name; break;
+        case 'board.described': board.description = after.description; break;
+        case 'board.setting':
+          if ('companyEditing' in after || 'addingMembers' in after) { location.reload(); return true; }
+          board.settings = { ...board.settings, ...after };
+          break;
+        case 'board.closed': case 'board.reopened': location.reload(); return true;
+        case 'board.deleted': gone(); return true;
+        // Someone's own watch of the board is theirs; a card deleted from the archive was not on the board.
+        case 'board.watched': case 'board.unwatched': case 'card.deleted': break;
+        case 'card.archived': {
+          const found = cardOf(entry.card);
+          if (found) found.list.cards.splice(found.list.cards.indexOf(found.card), 1);
+          break;
+        }
         default: return false;
       }
       if (spreadOut) placed(spreadOut);
@@ -322,6 +344,8 @@
       board.lists.sort((one, other) => Number(other.pinned) - Number(one.pinned) || byPosition(one, other));
       board.archivedLists.sort(byPosition);
       for (const list of board.lists) list.cards.sort(byPosition);
+      if (menuPanel === 'activity') readActivity();
+      if (menuPanel === 'archived') readArchived();
       // A composer below a Plan card that went to another list stays open at the end of its own.
       if (composer && composer.after !== 'end' && composer.after !== null && !listOf(composer.list)?.cards.some(card => card.id === composer.after)) composer.after = 'end';
       return true;
@@ -358,7 +382,7 @@
       canvas.replaceChildren(lists);
       for (const cards of canvas.querySelectorAll('[data-cards]')) cards.scrollTop = kept.get(cards.dataset.cards) ?? 0;
       holdPinned();
-      drawArchived();
+      drawHead();
       redraw();
       if (focus) canvas.querySelector(focus)?.focus();
       if (typing) canvas.querySelector(focus)?.setSelectionRange(typing.selectionStart, typing.selectionEnd, typing.selectionDirection);
@@ -430,10 +454,7 @@
       const cards = el('ol', { class: 'cards', 'data-cards': list.id, 'aria-label': t('cardsIn', list.name) });
       if (composer?.list === list.id && composer.after === null) cards.append(drawComposer(list));
       for (const card of list.cards) {
-        // A card front opens the card at its own address on a press, or Enter once it has focus (#1372).
-        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
-          onclick: () => { if (!dragged) openCard(card.id); },
-          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } }));
+        cards.append(drawFront(card));
         if (composer?.list === list.id && composer.after === card.id) cards.append(drawComposer(list));
       }
       item.append(cards);
@@ -444,11 +465,34 @@
       return item;
     }
 
+    /**
+     * A Plan card's front, as the board's settings say (#1381): its name; whether it is complete, when the board shows
+     * that; and, with card aging on, how long nobody has changed it (a week, two, four or more), which fades or wears it.
+     */
+    /** A Plan card's front on its list: it opens the card at its own address on a press, or Enter once it has focus (#1372). */
+    function drawFront(card) {
+      const settings = board.settings ?? {};
+      const age = settings.cardAging && settings.cardAging !== 'off' ? ageOf(card.touched) : 0;
+      const front = el('li', { class: 'card', 'data-card': card.id, dir: 'auto', 'data-age': age || undefined, tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
+        onclick: () => { if (!dragged) openCard(card.id); },
+        onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } });
+      if (card.complete && settings.showComplete !== false) {
+        front.classList.add('complete');
+        front.append(el('span', { class: 'badge complete-badge', role: 'img', 'aria-label': t('cardComplete'), title: t('cardComplete') }));
+      }
+      return front;
+    }
+    /** How old a Plan card is for card aging: 0 under a week since it was last changed, then 1, 2 (two weeks) and 3 (four). */
+    const ageOf = touched => {
+      const days = touched ? (Date.now() - Date.parse(touched)) / 86400000 : 0;
+      return days >= 28 ? 3 : days >= 14 ? 2 : days >= 7 ? 1 : 0;
+    };
     /** A card that takes a list past its card limit says so, besides the list's own mark (#1380). */
     const warnPast = list => { if (list.cardLimit != null && list.cards.length > list.cardLimit) say(t('passedLimit', list.name)); };
     /** How many cards a list holds against its card limit, when it has one. */
     function countOf(list) {
-      if (list.cardLimit == null) return list.collapsed ? el('span', { class: 'count', text: String(list.cards.length) }) : null;
+      // A list's head says how many cards it holds when it is collapsed, or when the board shows card counts (#1381).
+      if (list.cardLimit == null) return list.collapsed || board.settings?.cardCounts ? el('span', { class: 'count', 'aria-label': t('cardsCounted', list.cards.length), text: String(list.cards.length) }) : null;
       return el('span', { class: 'count limit', 'aria-label': t('cardCountLabel', list.cards.length, list.cardLimit), text: t('cardCount', list.cards.length, list.cardLimit) });
     }
 
@@ -770,23 +814,6 @@
       if (changed && !archived) { if (waiting === 0) await load(); else stale = true; }
     }
 
-    // Archived items: the board's archived lists, each restored to its place.
-    const archivedButton = el('button', { type: 'button', class: 'archived-button', 'aria-expanded': 'false', 'aria-controls': 'archived', text: t('archivedItems'),
-      onclick: () => { archivedOpen = !archivedOpen; drawArchived(); if (archivedOpen) document.querySelector('#archived button, #archived h2')?.focus(); } });
-    const archived = el('aside', { class: 'archived', id: 'archived', 'aria-labelledby': 'archived-title', hidden: true });
-    boardPage.querySelector('.board-head').append(archivedButton);
-    boardPage.append(archived);
-    function drawArchived() {
-      archivedButton.setAttribute('aria-expanded', String(archivedOpen));
-      archived.hidden = !archivedOpen;
-      if (!archivedOpen || !board) return;
-      const items = board.archivedLists.map(list => el('li', {}, el('span', { dir: 'auto', text: list.name }),
-        canChange && el('button', { type: 'button', text: t('restore'), 'aria-label': t('restoreList', list.name), onclick: () => archiveList(list, false) })));
-      archived.replaceChildren(el('h2', { id: 'archived-title', tabindex: '-1', text: t('archivedLists') }),
-        items.length ? el('ul', {}, items) : el('p', { class: 'empty', text: t('noArchivedLists') }),
-        el('button', { type: 'button', text: t('close'), onclick: () => { archivedOpen = false; drawArchived(); archivedButton.focus(); } }));
-    }
-
     // ---------- the open card (#1372) ----------
     // A Plan card opens over its board at its own address (c/<card>), so a shared link opens it, and back closes it. In
     // it a Member edits the title in place, moves the card by pressing its list's name, adds and removes members (Space
@@ -971,7 +998,7 @@
         if (keep && name && name !== card.name) {
           card.name = name;
           const front = canvas.querySelector(`[data-card="${card.id}"]`);
-          if (front) { front.textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
+          if (front) { if (front.firstChild?.nodeType === Node.TEXT_NODE) front.firstChild.nodeValue = name; else front.prepend(name); front.setAttribute('aria-label', t('openCard', name)); }
           // Saved without drawing the card again now: the control the person pressed to leave the title still gets the press.
           saveCard(card, '', 'PATCH', { name }, { draw: false });
         } else text.value = card.name;
@@ -1361,7 +1388,7 @@
     const tools = document.getElementById('board-tools');
     const roleWord = one => t({ admin: 'roleAdmin', member: 'roleMember', observer: 'roleObserver' }[one]);
     const visibilityWord = one => t({ private: 'visibilityPrivate', company: 'visibilityCompany', public: 'visibilityPublic' }[one]);
-    const refusal = error => t(['lastAdmin', 'alreadyMember', 'noSuchPerson', 'viewerObserverOnly', 'adminOnly'].includes(error?.reason) ? error.reason : 'saveFailed');
+    const refusal = error => t(['lastAdmin', 'alreadyMember', 'noSuchPerson', 'viewerObserverOnly', 'adminOnly', 'boardClosed', 'notClosed'].includes(error?.reason) ? error.reason : 'saveFailed');
     // What the board's visibility is as the server last said it; one change is sent at a time, the menu offering no other
     // choice until it is answered, and a refused one goes back to what the server said.
     // A members read that set out before a change was answered does not draw the visibility it read: a change starts a
@@ -1411,7 +1438,7 @@
     }
     drawVisibility();
 
-    const readPeople = (turn = visibilityTurn) => api('GET', `boards/${boardId}/members`).then(read => { people = read; if (!savingVisibility && turn === visibilityTurn) visibility = read.visibility; drawVisibility(); drawShare(); drawAsk(); }, () => say(t('loadFailed')));
+    const readPeople = (turn = visibilityTurn) => api('GET', `boards/${boardId}/members`).then(read => { people = read; if (!savingVisibility && turn === visibilityTurn) visibility = read.visibility; drawVisibility(); drawShare(); drawAsk(); if (menuPanel === 'about') drawBoardMenu(); }, () => say(t('loadFailed')));
     function drawAsk() {
       if (me.member || !people) return;
       askButton.disabled = people.you.asked;
@@ -1440,12 +1467,14 @@
       const focused = document.activeElement?.id;
       const parts = [el('div', { class: 'share-head' }, el('h2', { id: 'share-title', tabindex: '-1', text: t('shareTitle') }),
         el('button', { type: 'button', class: 'close', 'aria-label': t('close'), text: '×', onclick: closeShare }))];
-      if (isAdmin) {
+      // An Admin, or a Member when the board lets its Members add members (#1381), who adds no Admin.
+      const adds = isAdmin || Boolean(people?.you.mayAdd);
+      if (adds) {
         // Inviting a person of the Company, by their name or email, with a role.
         const who = el('input', { type: 'text', id: 'invite-who', dir: 'auto', autocomplete: 'off', value: typed, placeholder: t('nameOrEmail'), 'aria-label': t('nameOrEmail'), 'aria-controls': 'invite-found' });
         let chosen = found.length === 1 && found[0].picked ? found[0] : null;
         // The role chosen for the invitation stays chosen as the dialog is drawn again; a Viewer of the Company is offered Observer alone.
-        const picker = rolePicker({ id: 'invite-role', 'aria-label': t('role') }, inviteRole, chosen?.companyRole);
+        const picker = rolePicker({ id: 'invite-role', 'aria-label': t('role') }, isAdmin || inviteRole !== 'admin' ? inviteRole : 'member', chosen?.companyRole, isAdmin ? undefined : ['member', 'observer']);
         picker.addEventListener('change', () => { inviteRole = picker.value; });
         // The people found for what is typed, drawn in the dialog as it stands when they come (it may have been drawn
         // again meanwhile); "no one" only once the search for exactly this text has answered.
@@ -1476,6 +1505,8 @@
           if (made) { typed = ''; found = []; inviteRole = 'member'; drawShare(); document.getElementById('invite-who')?.focus(); }
         } }, el('div', { class: 'row' }, who, picker, el('button', { type: 'submit', class: 'primary', id: 'invite-button', text: t('invite') })), list);
         parts.push(invite);
+      }
+      if (isAdmin) {
         // The invite link: made with the role it gives, copied, deleted.
         const link = people?.link;
         const linkRole = rolePicker({ id: 'link-role', 'aria-label': t('inviteLinkSaid') }, link?.role ?? 'member', undefined, ['member', 'observer']);
@@ -1515,7 +1546,10 @@
             picker.addEventListener('change', () => shareWrite('PATCH', `boards/${boardId}/members/${one.id}`, { role: picker.value }).then(made => { if (made && mine) location.reload(); }));
             if (!mine) row.append(picker, el('button', { type: 'button', 'aria-label': t('removeMember', one.name), text: t('removeFromBoard'), onclick: () => shareWrite('DELETE', `boards/${boardId}/members/${one.id}`) }));
             else row.append(picker);
-          } else row.append(el('span', { class: 'member-role', text: roleWord(one.role) }));
+          } else {
+            row.append(el('span', { class: 'member-role', text: roleWord(one.role) }));
+            if (adds && !mine && one.role !== 'admin') row.append(el('button', { type: 'button', 'aria-label': t('removeMember', one.name), text: t('removeFromBoard'), onclick: () => shareWrite('DELETE', `boards/${boardId}/members/${one.id}`) }));
+          }
           return row;
         })), el('p', { class: 'note', text: t('companyAdminsNote') }));
       }
@@ -1539,7 +1573,427 @@
     });
     if (!visiting && !me.member) readPeople();
 
-    if (!canChange) say(t('readOnly'));
+    // ---------- the board menu (#1381, spec #1365 stories 17, 18, 20, 21 and 22) ----------
+    // A drawer at the board's end side: About this board, its visibility, its settings, its activity (All and
+    // Comments), its archived items (cards and lists, searched, restored, deleted, one or many at once), watching and
+    // starring it, copying it with or without its cards, and closing it. Its name is renamed in place; a star beside it
+    // puts it first in the person's boards; the Boards switcher lists them, the starred ones first. A closed board says
+    // so above its lists, read only, and its Admins reopen it or delete it for good.
+    const closed = boardPage.dataset.closed === 'true';
+    const makesBoards = !visiting && companyRoleOf() !== 'viewer';
+    function companyRoleOf() { return document.body.dataset.role; }
+    let menuOpen = false, menuPanel = 'menu', menuSaid = '';
+    let activityTab = 'all', activity = null, activityMore = false, activityTurn = 0;
+    let archive = null, archiveTab = 'cards', archiveQuery = '', archiveTurn = 0, archiveSearch = 0, confirmDelete = null;
+    const chosen = { cards: new Set(), lists: new Set() };
+    const settingWords = {
+      commenting: ['settingCommenting', { disabled: 'commentingDisabled', members: 'commentingMembers', observers: 'commentingObservers', company: 'commentingCompany', public: 'commentingPublic' }],
+      addingMembers: ['settingAddingMembers', { admins: 'addingAdmins', members: 'addingMembers' }],
+      companyEditing: ['settingCompanyEditing'],
+      showComplete: ['settingShowComplete'],
+      covers: ['settingCovers'],
+      cardCounts: ['settingCardCounts'],
+      cardAging: ['settingCardAging', { off: 'agingOff', fade: 'agingFade', wear: 'agingWear' }],
+    };
+    const settingValue = (name, value) => typeof value === 'boolean' ? t(value ? 'settingOn' : 'settingOff') : t(settingWords[name]?.[1]?.[value] ?? 'settingOn');
+
+    // The board's name, renamed in place by its Members and Admins.
+    const title = document.getElementById('board-name');
+    let renamingBoard = false;
+    function drawBoardTitle() {
+      if (renamingBoard) return;
+      const name = board?.name ?? title.textContent;
+      if (!canChange) { title.replaceChildren(el('bdi', { text: name })); return; }
+      title.replaceChildren(el('button', { type: 'button', class: 'board-name-button', 'aria-label': t('renameBoard', name), onclick: () => {
+        renamingBoard = true;
+        const input = el('input', { type: 'text', class: 'board-name-input', dir: 'auto', maxlength: '200', value: name, 'aria-label': t('boardName') });
+        let done = false;
+        const finish = keep => {
+          if (done) return;
+          done = true;
+          renamingBoard = false;
+          const named = input.value.replace(/\s+/g, ' ').trim();
+          if (keep && named && named !== board.name) {
+            const before = board.name;
+            board.name = named;
+            document.title = named;
+            write('PATCH', `boards/${boardId}`, { name: named }).then(made => { if (!made) { board.name = before; document.title = before; drawBoardTitle(); } });
+          }
+          drawBoardTitle();
+          title.querySelector('button')?.focus();
+        };
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); finish(true); }
+          else if (event.key === 'Escape') { event.preventDefault(); finish(false); }
+        });
+        input.addEventListener('blur', () => finish(true));
+        title.replaceChildren(input);
+        input.focus();
+        input.select();
+      } }, el('bdi', { text: name })));
+    }
+
+    // The star beside its name, and the Boards switcher: the person's boards, their starred ones first.
+    const starButton = el('button', { type: 'button', class: 'star-button', id: 'star-button', 'aria-pressed': 'false', onclick: () => toggleStar() });
+    const switcherButton = el('button', { type: 'button', class: 'switcher-button', id: 'switcher-button', 'aria-haspopup': 'true', 'aria-expanded': 'false', 'aria-controls': 'switcher', text: t('boardsSwitcher'),
+      onclick: () => toggleSwitcher() });
+    const switcher = el('div', { class: 'switcher', id: 'switcher', role: 'menu', 'aria-label': t('boardsSwitcher'), hidden: true });
+    async function toggleStar() {
+      if (!board) return;
+      const starred = !board.you.starred;
+      board.you.starred = starred;
+      drawHead();
+      try { await api('PUT', `boards/${boardId}/star`, { starred }); }
+      catch (error) { board.you.starred = !starred; drawHead(); say(failedWith(error)); }
+    }
+    async function toggleSwitcher() {
+      const open = switcher.hidden;
+      switcher.hidden = !open;
+      switcherButton.setAttribute('aria-expanded', String(open));
+      if (!open) return;
+      switcher.replaceChildren(el('p', { class: 'empty', text: '…' }));
+      try {
+        const boards = await api('GET', 'boards');
+        switcher.replaceChildren(...boards.map(one => el('a', { role: 'menuitem', href: `b/${one.id}`, class: one.starred ? 'starred' : undefined, 'aria-current': one.id === boardId ? 'page' : undefined,
+          'aria-label': t(one.starred ? 'openStarredBoard' : 'openBoard', one.name) }, el('bdi', { text: one.name }), one.starred ? el('span', { class: 'star-mark', 'aria-hidden': 'true', text: '★' }) : null)));
+        switcher.querySelector('a')?.focus();
+      } catch { switcher.replaceChildren(el('p', { class: 'empty', text: t('loadFailed') })); }
+    }
+
+    // A board whose Company editing is on is joined unasked by a Member of the Company who reads it.
+    const joinButton = el('button', { type: 'button', class: 'join-button primary', id: 'join-button', text: t('joinBoard'), onclick: async () => {
+      joinButton.disabled = true;
+      try { await api('POST', `boards/${boardId}/join`); location.reload(); }
+      catch (error) { joinButton.disabled = false; say(refusal(error)); }
+    } });
+
+    const menuButton = el('button', { type: 'button', class: 'board-menu-button', id: 'board-menu-button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-controls': 'board-menu', text: t('boardMenu'),
+      onclick: () => { if (menuOpen) closeBoardMenu(); else openBoardMenu('menu'); } });
+    const drawer = el('aside', { class: 'board-menu', id: 'board-menu', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'board-menu-title', hidden: true });
+    const closedBanner = el('div', { class: 'closed-banner', id: 'closed-banner', role: 'status', hidden: true });
+    if (!visiting) {
+      boardPage.querySelector('.back')?.after(switcherButton, switcher);
+      title.after(starButton);
+      tools.append(menuButton);
+      boardPage.append(drawer);
+    }
+    boardPage.querySelector('.board-head').after(closedBanner);
+
+    /** What is drawn from the board's read beside its lists: its name, star, join button, closed banner and open drawer. */
+    function drawHead() {
+      if (!board) return;
+      drawBoardTitle();
+      starButton.setAttribute('aria-pressed', String(Boolean(board.you?.starred)));
+      starButton.setAttribute('aria-label', t(board.you?.starred ? 'unstarBoard' : 'starBoard'));
+      starButton.title = t(board.you?.starred ? 'unstarBoard' : 'starBoard');
+      starButton.textContent = board.you?.starred ? '★' : '☆';
+      // A Member of the Company acting as a Member by Company editing joins with one press; they need not ask.
+      if (!visiting && !me.member && role === 'member' && !closed) { askButton.remove(); if (!joinButton.isConnected) tools.insertBefore(joinButton, menuButton); }
+      canvas.dataset.covers = board.settings?.covers === false ? 'off' : 'on';
+      canvas.dataset.aging = board.settings?.cardAging ?? 'off';
+      closedBanner.hidden = !closed;
+      if (closed) closedBanner.replaceChildren(el('p', { text: t('boardClosedSaid') }), isAdmin ? el('div', { class: 'row' },
+        el('button', { type: 'button', class: 'primary', id: 'reopen-board', text: t('reopenBoard'), onclick: () => reopen() }),
+        el('button', { type: 'button', class: 'danger', id: 'delete-board', text: t('deleteBoard'), onclick: () => openBoardMenu('delete') })) : null);
+      if (menuOpen && ['menu', 'about', 'settings', 'archived'].includes(menuPanel)) drawBoardMenu();
+    }
+
+    function openBoardMenu(panelName) {
+      menuOpen = true; menuPanel = panelName; menuSaid = ''; confirmDelete = null;
+      menuButton.setAttribute('aria-expanded', 'true');
+      drawer.hidden = false;
+      if (panelName === 'activity') readActivity();
+      if (panelName === 'archived') readArchived();
+      if (panelName === 'about' && !people) readPeople();
+      drawBoardMenu();
+      drawer.querySelector('.panel-body input, .panel-body textarea, .board-menu-items button, .panel-body button')?.focus();
+    }
+    function closeBoardMenu() { menuOpen = false; drawer.hidden = true; menuButton.setAttribute('aria-expanded', 'false'); menuButton.focus(); }
+    const showPanel = name => { openBoardMenu(name); };
+
+    function drawBoardMenu() {
+      if (!menuOpen || !board) return;
+      const active = document.activeElement && drawer.contains(document.activeElement) ? document.activeElement : null;
+      const focused = active?.id || null;
+      // A field being typed in keeps where its caret was when the panel is drawn again by a change from elsewhere.
+      const caret = active && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+      const titles = { menu: 'boardMenu', about: 'aboutBoard', visibility: 'visibility', settings: 'boardSettings', activity: 'activityTitle', archived: 'archivedItems', copy: 'copyBoard', close: 'closeBoard', delete: 'deleteBoard' };
+      const head = el('div', { class: 'panel-head' },
+        menuPanel !== 'menu' ? el('button', { type: 'button', class: 'back', id: 'board-menu-back', text: `${rtl ? '›' : '‹'} ${t('back')}`, onclick: () => showPanel('menu') }) : null,
+        el('h2', { id: 'board-menu-title', tabindex: '-1', text: t(titles[menuPanel]).replace(/…$/, '') }),
+        el('button', { type: 'button', class: 'close', 'aria-label': t('close'), text: '×', onclick: closeBoardMenu }));
+      const body = el('div', { class: 'panel-body' });
+      ({ menu: drawMenuItems, about: drawAbout, visibility: drawVisibilityPanel, settings: drawSettings, activity: drawActivity, archived: drawArchive, copy: drawCopy, close: drawClose, delete: drawDelete })[menuPanel](body);
+      if (menuSaid) body.append(el('p', { class: 'share-said', role: 'status', text: menuSaid }));
+      drawer.replaceChildren(head, body);
+      if (focused) { const again = document.getElementById(focused); again?.focus(); if (caret && again && typeof again.setSelectionRange === 'function') again.setSelectionRange(...caret); }
+    }
+
+    function drawMenuItems(body) {
+      const item = (id, text, onclick, extra = {}) => el('button', { type: 'button', id, text, onclick, ...extra });
+      const check = (id, text, on, onclick) => el('button', { type: 'button', id, class: 'check', role: 'switch', 'aria-checked': String(on), text, onclick });
+      body.append(el('div', { class: 'board-menu-items' },
+        item('menu-about', t('aboutBoard'), () => showPanel('about')),
+        item('menu-visibility', t('visibilityIs', visibilityWord(visibility)), () => showPanel('visibility')),
+        item('menu-settings', t('boardSettings'), () => showPanel('settings')),
+        item('menu-activity', t('activityTitle'), () => showPanel('activity')),
+        item('menu-archived', t('archivedItems'), () => showPanel('archived')),
+        el('hr', { role: 'separator' }),
+        check('menu-watch', t('watchBoard'), Boolean(board.you?.watching), () => toggleWatch()),
+        check('menu-star', t('starBoard'), Boolean(board.you?.starred), () => toggleStar()),
+        makesBoards ? item('menu-copy', t('copyBoard'), () => showPanel('copy')) : null,
+        isAdmin && !closed ? item('menu-close', t('closeBoard'), () => showPanel('close')) : null,
+        isAdmin && closed ? item('menu-reopen', t('reopenBoard'), () => reopen()) : null));
+    }
+    async function toggleWatch() {
+      const watching = !board.you.watching;
+      board.you.watching = watching;
+      drawBoardMenu();
+      try { await api('PUT', `boards/${boardId}/watch`, { watching }); }
+      catch (error) { board.you.watching = !watching; menuSaid = failedWith(error); drawBoardMenu(); }
+    }
+
+    // About this board: who made it and when, its Admins, and its description, which its Members and Admins change.
+    function drawAbout(body) {
+      const admins = people ? people.members.filter(one => one.role === 'admin') : null;
+      const when = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'medium' }).format(new Date(board.madeAt));
+      body.append(el('p', { class: 'about-made', text: t('madeBy', board.madeBy?.name ?? '…', when) }),
+        el('h3', { text: t('boardAdmins') }),
+        admins ? el('ul', { class: 'people about-admins' }, admins.map(one => el('li', {}, el('bdi', { text: one.name })))) : el('p', { class: 'empty', text: '…' }),
+        el('h3', { text: t('description') }));
+      if (!canChange) { body.append(el('p', { class: 'description', dir: 'auto', text: board.description || t('noDescription') })); return; }
+      const text = el('textarea', { id: 'board-description', rows: '6', maxlength: '16384', dir: 'auto', 'aria-label': t('description'), placeholder: t('descriptionPlaceholder') });
+      // What is typed and not yet saved stays while the panel is drawn again; a description changed elsewhere shows
+      // only in a box not being edited.
+      const typed = document.getElementById('board-description');
+      const edited = typed && typed.value !== typed.dataset.from;
+      text.dataset.from = edited ? typed.dataset.from : board.description ?? '';
+      text.value = edited ? typed.value : board.description ?? '';
+      body.append(text, el('button', { type: 'button', class: 'primary', id: 'save-description', text: t('save'), onclick: async () => {
+        const sent = text.value, description = sent.trim();
+        const before = board.description;
+        board.description = description;
+        const made = await write('PATCH', `boards/${boardId}`, { description });
+        menuSaid = made ? t('descriptionSaved') : t('saveFailed');
+        // The box there now, which a redraw while this was saved may have put in this one's place, counts what was sent as
+        // saved: anything typed after it still shows as not saved.
+        const field = document.getElementById('board-description');
+        if (!made) board.description = before; else if (field) field.dataset.from = sent;
+        drawBoardMenu();
+      } }));
+    }
+    function drawVisibilityPanel(body) {
+      if (!isAdmin || closed) { body.append(el('p', { text: visibilityWord(visibility) }), el('p', { class: 'note', text: t(`visibility${visibility[0].toUpperCase()}${visibility.slice(1)}Said`) })); return; }
+      body.append(el('div', { role: 'radiogroup', class: 'choices', 'aria-label': t('visibility') }, ['private', 'company', 'public'].map(one => el('button', { type: 'button', role: 'radio', id: `menu-visibility-${one}`,
+        'aria-checked': String(one === visibility), disabled: savingVisibility, onclick: async () => { await changeVisibility(one); drawBoardMenu(); } },
+      el('strong', { text: visibilityWord(one) }), el('span', { text: t(`visibility${one[0].toUpperCase()}${one.slice(1)}Said`) })))));
+    }
+
+    // Settings: everyone who reads the board sees them; its Admins change them, each saved as it is chosen.
+    function drawSettings(body) {
+      const settings = board.settings;
+      const changes = isAdmin && !closed;
+      const save = async (name, value) => {
+        const before = settings[name];
+        settings[name] = value;
+        draw();
+        const made = await write('PATCH', `boards/${boardId}`, { [name]: value });
+        if (!made) { settings[name] = before; draw(); }
+        else if (name === 'companyEditing' || name === 'addingMembers') menuSaid = t('settingSaved');
+        drawBoardMenu();
+      };
+      const choices = name => el('fieldset', { class: 'setting', id: `setting-${name}` }, el('legend', { text: t(settingWords[name][0]) }),
+        Object.keys(settingWords[name][1]).map(value => el('label', {}, el('input', { type: 'radio', name: `setting-${name}`, value, checked: settings[name] === value, disabled: !changes,
+          onchange: () => save(name, value) }), el('span', { text: t(settingWords[name][1][value]) }))));
+      const toggle = (name, said) => el('label', { class: 'setting toggle' }, el('input', { type: 'checkbox', id: `setting-${name}`, checked: settings[name], disabled: !changes,
+        onchange: event => save(name, event.target.checked) }), el('span', {}, el('strong', { text: t(settingWords[name][0]) }), el('span', { class: 'note', text: t(said) })));
+      if (!changes) body.append(el('p', { class: 'note', text: t(closed ? 'boardClosedSaid' : 'settingsAdminsOnly') }));
+      body.append(el('h3', { text: t('permissions') }), choices('commenting'), choices('addingMembers'), toggle('companyEditing', 'companyEditingSaid'),
+        el('h3', { text: t('cardFronts') }), toggle('showComplete', 'showCompleteSaid'), toggle('covers', 'coversSaid'), toggle('cardCounts', 'cardCountsSaid'), choices('cardAging'));
+    }
+
+    // Activity: All, or its Comments alone; newest first, fifty at a time.
+    async function readActivity(more = false) {
+      const turn = ++activityTurn;
+      const before = more && activity?.length ? activity[activity.length - 1].id : null;
+      try {
+        const read = await api('GET', `boards/${boardId}/activity?${activityTab === 'comments' ? 'only=comments&' : ''}${before ? `before=${before}` : ''}`);
+        if (turn !== activityTurn) return;
+        activity = more ? [...(activity ?? []), ...read] : read;
+        activityMore = read.length === 50;
+      } catch { if (turn === activityTurn) menuSaid = t('loadFailed'); }
+      if (menuPanel === 'activity') drawBoardMenu();
+    }
+    const sentenceKeys = {
+      'board.created': 'didBoardCreated', 'list.created': 'didListCreated', 'list.renamed': 'didListRenamed', 'list.moved': 'didListMoved', 'list.archived': 'didListArchived',
+      'list.restored': 'didListRestored', 'card.created': 'didCardCreated', 'card.moved': 'didCardMoved', 'card.renamed': 'didCardRenamed', 'list.copied': 'didListCopied',
+      'list.sorted': 'didListSorted', 'list.colourChanged': 'didListColour', 'list.collapsed': 'didListCollapsed', 'list.expanded': 'didListExpanded', 'list.pinned': 'didListPinned',
+      'list.unpinned': 'didListUnpinned', 'list.watched': 'didListWatched', 'list.unwatched': 'didListUnwatched', 'list.limitChanged': 'didListLimit', 'card.archived': 'didCardArchived',
+      'board.visibility': 'didBoardVisibility', 'member.added': 'didMemberAdded', 'member.role': 'didMemberRole', 'member.removed': 'didMemberRemoved', 'member.left': 'didMemberLeft',
+      'member.joined': 'didMemberJoined', 'link.made': 'didLinkMade', 'link.deleted': 'didLinkDeleted', 'join.asked': 'didJoinAsked', 'join.declined': 'didJoinDeclined',
+      'board.renamed': 'didBoardRenamed', 'board.described': 'didBoardDescribed', 'board.setting': 'didBoardSetting', 'board.closed': 'didBoardClosed', 'board.reopened': 'didBoardReopened',
+      'board.deleted': 'didBoardDeleted', 'board.watched': 'didBoardWatched', 'board.unwatched': 'didBoardUnwatched', 'card.restored': 'didCardRestored', 'card.deleted': 'didCardDeleted',
+      'card.member_added': 'didCardMemberAdded', 'card.member_removed': 'didCardMemberRemoved', 'card.label_added': 'didCardLabelAdded', 'card.label_removed': 'didCardLabelRemoved',
+      'label.created': 'didLabelCreated', 'label.changed': 'didLabelChanged', 'label.deleted': 'didLabelDeleted', 'card.start_changed': 'didCardStart',
+      'card.due_changed': 'didCardDue', 'card.completed': 'didCardCompleted', 'card.repeat_changed': 'didCardRepeat', 'card.reminder_changed': 'didCardReminder',
+      'card.repeated': 'didCardRepeated',
+    };
+    /** The kinds whose entry's name is a label's, not the Plan card's (#1372). */
+    const labelKinds = ['card.label_added', 'card.label_removed', 'label.created', 'label.changed', 'label.deleted'];
+    /** One activity entry as a sentence: {0} who, {1} the Plan card, {2} the list, {3} and {4} what changed. */
+    function sentenceOf(entry) {
+      const before = entry.before ?? {}, after = entry.after ?? {};
+      // A list or card moved to another board is named by what its entry recorded.
+      const named = labelKinds.includes(entry.kind) ? '…' : after.name ?? before.name ?? '…';
+      const card = entry.cardName ?? named, list = entry.listName ?? (entry.card ? '…' : named), subject = entry.subjectName ?? '…';
+      let key = sentenceKeys[entry.kind] ?? 'didSomething', detail = '', extra = '';
+      if (entry.kind === 'board.created' && after.copiedFrom) key = 'didBoardCopied';
+      if (['list.renamed', 'card.renamed', 'board.renamed'].includes(entry.kind)) detail = before.name ?? '';
+      else if (entry.kind === 'list.copied') detail = before.name ?? '';
+      else if (entry.kind === 'board.visibility') detail = visibilityWord(after.visibility);
+      else if (['member.added', 'member.removed', 'join.declined', 'card.member_added', 'card.member_removed'].includes(entry.kind)) detail = subject;
+      else if (labelKinds.includes(entry.kind)) { const was = entry.kind === 'card.label_added' || entry.kind === 'label.created' ? after : before; detail = was.colour ? labelText(was) : ''; if (entry.kind === 'label.changed') extra = after.colour ? labelText(after) : ''; }
+      else if (entry.kind === 'card.completed' && after.complete === false) key = 'didCardReopened';
+      else if (entry.kind === 'member.role') { detail = subject; extra = roleWord(after.role); }
+      else if (entry.kind === 'board.setting') { const [name, value] = Object.entries(after)[0] ?? []; detail = name ? t(settingWords[name]?.[0] ?? 'boardSettings') : ''; extra = name ? settingValue(name, value) : ''; }
+      const person = entry.person?.name ?? '…';
+      return t(key, person, card, list, detail, extra);
+    }
+    function drawActivity(body) {
+      body.append(el('div', { class: 'tabs', role: 'tablist', 'aria-label': t('activityTitle') }, ['all', 'comments'].map(one => el('button', { type: 'button', role: 'tab', id: `activity-${one}`,
+        'aria-selected': String(activityTab === one), 'aria-controls': 'activity-list', text: t(one === 'all' ? 'activityAll' : 'activityComments'),
+        onclick: () => { if (activityTab === one) return; activityTab = one; activity = null; readActivity(); drawBoardMenu(); document.getElementById(`activity-${one}`)?.focus(); } }))));
+      const time = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'medium', timeStyle: 'short' });
+      const list = el('ol', { class: 'activity', id: 'activity-list', role: 'tabpanel', 'aria-labelledby': `activity-${activityTab}` });
+      if (!activity) list.append(el('li', { class: 'empty', text: '…' }));
+      else if (!activity.length) list.append(el('li', { class: 'empty', text: t(activityTab === 'comments' ? 'noComments' : 'noActivity') }));
+      else for (const entry of activity) list.append(el('li', { 'data-kind': entry.kind }, el('p', { dir: 'auto', text: sentenceOf(entry) }), el('time', { datetime: entry.at, text: time.format(new Date(entry.at)) })));
+      body.append(list);
+      if (activityMore) body.append(el('button', { type: 'button', id: 'activity-more', text: t('loadMore'), onclick: () => readActivity(true) }));
+    }
+
+    // Archived items: archived Plan cards or lists, searched by name; each restored, a card deleted for good, or many at once.
+    async function readArchived() {
+      const turn = ++archiveTurn;
+      try {
+        const read = await api('GET', `boards/${boardId}/archived${archiveQuery.trim() ? `?q=${encodeURIComponent(archiveQuery)}` : ''}`);
+        if (turn !== archiveTurn) return;
+        archive = read;
+        // What was chosen and is no longer there is no longer chosen.
+        for (const id of chosen.cards) if (!read.cards.some(one => one.id === id)) chosen.cards.delete(id);
+        for (const id of chosen.lists) if (!board?.archivedLists.some(one => one.id === id)) chosen.lists.delete(id);
+      } catch { if (turn === archiveTurn) menuSaid = t('loadFailed'); }
+      if (menuPanel === 'archived') drawBoardMenu();
+    }
+    async function archiveAct(act, cards, lists) {
+      menuSaid = ''; confirmDelete = null;
+      const made = await write('POST', `boards/${boardId}/archived`, { act, ...(cards.length ? { cards } : {}), ...(lists.length ? { lists } : {}) });
+      if (made) {
+        for (const id of [...made.cards, ...made.lists]) { chosen.cards.delete(id); chosen.lists.delete(id); }
+        menuSaid = made.waiting.length ? t('restoreListFirst') : t(act === 'delete' ? 'deletedCount' : 'restoredCount', made.cards.length + made.lists.length);
+        // What came back to the board is read with it.
+        if (act === 'restore') refresh();
+      } else menuSaid = t('saveFailed');
+      await readArchived();
+    }
+    function drawArchive(body) {
+      const search = el('input', { type: 'search', id: 'archive-search', dir: 'auto', value: archiveQuery, placeholder: t('searchArchive'), 'aria-label': t('searchArchive') });
+      search.addEventListener('input', () => { archiveQuery = search.value; clearTimeout(archiveSearch); archiveSearch = setTimeout(readArchived, 200); });
+      body.append(search, el('div', { class: 'tabs', role: 'tablist', 'aria-label': t('archivedItems') }, ['cards', 'lists'].map(one => el('button', { type: 'button', role: 'tab', id: `archive-${one}`,
+        'aria-selected': String(archiveTab === one), 'aria-controls': 'archive-list', text: t(one === 'cards' ? 'archivedCards' : 'archivedLists'),
+        onclick: () => { archiveTab = one; confirmDelete = null; drawBoardMenu(); document.getElementById(`archive-${one}`)?.focus(); } }))));
+      // The lists are the page's own archived lists, an archive still on its way included, so one is restored at once;
+      // the cards, which the page does not hold, are the archive's read.
+      const said = archiveQuery.replace(/\s+/g, ' ').trim().toLowerCase();
+      const items = archiveTab === 'lists' ? board.archivedLists.filter(list => !said || list.name.toLowerCase().includes(said)) : archive?.cards ?? null;
+      const picked = chosen[archiveTab];
+      const panel = el('div', { id: 'archive-list', role: 'tabpanel', 'aria-labelledby': `archive-${archiveTab}` });
+      if (!items) panel.append(el('p', { class: 'empty', text: '…' }));
+      else if (!items.length) panel.append(el('p', { class: 'empty', text: t(archiveQuery.trim() ? 'noArchivedMatch' : archiveTab === 'cards' ? 'noArchivedCards' : 'noArchivedLists') }));
+      else {
+        if (canChange) {
+          const all = el('input', { type: 'checkbox', id: 'archive-all', checked: items.every(one => picked.has(one.id)),
+            onchange: event => { for (const one of items) { if (event.target.checked) picked.add(one.id); else picked.delete(one.id); } drawBoardMenu(); } });
+          const ids = [...picked];
+          const bulk = el('div', { class: 'row bulk' }, el('label', {}, all, el('span', { text: t('selectAll') })),
+            ids.length ? el('span', { class: 'note', text: t('chosenCount', ids.length) }) : null,
+            ids.length ? el('button', { type: 'button', id: 'restore-chosen', text: t('restoreChosen'), onclick: () => archiveAct('restore', archiveTab === 'cards' ? ids : [], archiveTab === 'lists' ? ids : []) }) : null,
+            ids.length && archiveTab === 'cards' ? el('button', { type: 'button', class: 'danger', id: 'delete-chosen', text: t('deleteChosen'), onclick: () => { confirmDelete = ids; drawBoardMenu(); } }) : null);
+          panel.append(bulk);
+        }
+        if (confirmDelete) panel.append(el('div', { class: 'confirm', role: 'alertdialog', 'aria-labelledby': 'confirm-delete-said' },
+          el('p', { id: 'confirm-delete-said', text: t('deleteCardsSure', confirmDelete.length) }),
+          el('div', { class: 'row' }, el('button', { type: 'button', class: 'danger', id: 'confirm-delete', text: t('deleteForGood'), onclick: () => archiveAct('delete', confirmDelete, []) }),
+            el('button', { type: 'button', id: 'cancel-delete', text: t('cancel'), onclick: () => { confirmDelete = null; drawBoardMenu(); } }))));
+        panel.append(el('ul', { class: 'archive-items' }, items.map(one => {
+          const name = el('span', { class: 'item-name' }, el('bdi', { text: one.name }), archiveTab === 'cards' ? el('span', { class: 'note', text: t(one.listArchived ? 'inArchivedList' : 'inList', one.listName) }) : null);
+          const row = el('li', { 'data-archived': one.id }, canChange ? el('input', { type: 'checkbox', 'aria-label': t('chooseItem', one.name), checked: picked.has(one.id),
+            onchange: event => { if (event.target.checked) picked.add(one.id); else picked.delete(one.id); drawBoardMenu(); } }) : null, name);
+          if (canChange) {
+            row.append(el('button', { type: 'button', 'aria-label': t(archiveTab === 'cards' ? 'restoreCard' : 'restoreList', one.name), text: t('restore'),
+              onclick: () => { if (archiveTab === 'lists') { chosen.lists.delete(one.id); archiveList(one, false).then(readArchived); drawBoardMenu(); } else archiveAct('restore', [one.id], []); } }));
+            if (archiveTab === 'cards') row.append(el('button', { type: 'button', class: 'danger', 'aria-label': t('deleteCard', one.name), text: t('delete'), onclick: () => { confirmDelete = [one.id]; drawBoardMenu(); } }));
+          }
+          return row;
+        })));
+      }
+      body.append(panel);
+    }
+
+    // Copy board: a new board of the Company, by the name and visibility chosen, with its cards or without them.
+    function drawCopy(body) {
+      const name = el('input', { type: 'text', id: 'copy-board-name', dir: 'auto', maxlength: '200', value: board.name });
+      const seen = el('select', { id: 'copy-board-visibility' }, ['company', 'private', 'public'].map(one => el('option', { value: one, text: visibilityWord(one) })));
+      const keep = el('input', { type: 'checkbox', id: 'copy-board-cards', checked: true });
+      const go = async () => {
+        const named = name.value.replace(/\s+/g, ' ').trim();
+        if (!named) return name.focus();
+        menuSaid = '';
+        try { const made = await api('POST', `boards/${boardId}/copy`, { name: named, visibility: seen.value, cards: keep.checked }); location.href = new URL(`b/${made.id}`, document.baseURI).href; }
+        catch (error) { menuSaid = failedWith(error); drawBoardMenu(); }
+      };
+      name.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); go(); } });
+      body.append(el('label', { for: 'copy-board-name', text: t('boardName') }), name, el('label', { for: 'copy-board-visibility', text: t('visibility') }), seen,
+        el('label', { class: 'toggle' }, keep, el('span', { text: t('keepCards') })), el('p', { class: 'note', text: t('copyBoardSaid') }),
+        el('button', { type: 'button', class: 'primary', id: 'copy-board-button', text: t('copyBoardButton'), onclick: go }));
+    }
+    // Close board, with a word of what it does; a closed board is reopened or deleted for good from its banner or here.
+    function drawClose(body) {
+      body.append(el('p', { text: t('closeBoardSaid') }), el('button', { type: 'button', class: 'danger', id: 'close-board-button', text: t('closeBoardButton'), onclick: async () => {
+        const made = await write('PATCH', `boards/${boardId}`, { closed: true });
+        if (made) location.reload(); else { menuSaid = t('saveFailed'); drawBoardMenu(); }
+      } }));
+    }
+    function drawDelete(body) {
+      body.append(el('p', { text: t('deleteBoardSaid') }), el('button', { type: 'button', class: 'danger', id: 'delete-board-button', text: t('deleteBoardButton'), onclick: async () => {
+        try { await api('DELETE', `boards/${boardId}`); location.href = new URL('./', document.baseURI).href; }
+        catch (error) { menuSaid = refusal(error); drawBoardMenu(); }
+      } }));
+    }
+    async function reopen() {
+      try { await api('PATCH', `boards/${boardId}`, { closed: false }); location.reload(); }
+      catch (error) { say(refusal(error)); }
+    }
+    /** The board was deleted: it is gone from the page, which says so. */
+    function gone() { board = null; canvas.replaceChildren(el('p', { class: 'empty', text: t('boardMissing') })); closeBoardMenu(); }
+
+    // A press outside the drawer or the switcher closes it; Escape too, the drawer's panel first going back to its menu.
+    document.addEventListener('pointerdown', event => {
+      if (!switcher.hidden && !event.target.closest('.switcher, .switcher-button')) { switcher.hidden = true; switcherButton.setAttribute('aria-expanded', 'false'); }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (!switcher.hidden) { event.preventDefault(); switcher.hidden = true; switcherButton.setAttribute('aria-expanded', 'false'); switcherButton.focus(); }
+      else if (menuOpen && drawer.contains(document.activeElement) && document.activeElement?.tagName !== 'SELECT') {
+        event.preventDefault();
+        if (confirmDelete) { confirmDelete = null; drawBoardMenu(); }
+        else if (menuPanel !== 'menu') { showPanel('menu'); }
+        else closeBoardMenu();
+      }
+    });
+    if (closed) say(t('boardClosedSaid'));
+
+    if (!canChange && !closed) say(t('readOnly'));
 
     // ---------- the board's live socket ----------
     // Opened for this board; once it says hello the board is read, and every change after that comes on it. A socket

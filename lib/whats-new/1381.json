@@ -1,0 +1,12 @@
+{
+ "issue": 1381,
+ "date": "2026-12-05",
+ "en": {
+  "title": "The Plan board's menu: settings, activity and archived items",
+  "body": "Open a board's Menu to read its activity, restore archived cards and lists or delete archived cards, star, watch, copy or close the board, and set who may comment, who may add members and what cards show."
+ },
+ "ar": {
+  "title": "قايمة بورد الخطة: الإعدادات والنشاط والمؤرشف",
+  "body": "افتح القايمة بتاعة البورد عشان تشوف النشاط، ترجّع الشغل والقوايم المؤرشفة أو تمسح الشغل المؤرشف، تحط نجمة أو تتابع أو تنسخ أو تقفل البورد، وتحدد مين يعلّق ومين يضيف أعضاء والشغل على البورد يبيّن إيه."
+ }
+}

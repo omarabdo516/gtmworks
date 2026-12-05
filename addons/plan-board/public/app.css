@@ -248,3 +248,70 @@ select:focus-visible { outline: 2px solid var(--pb-focus); outline-offset: 2px; 
 .closed { max-width: 560px; }
 .closed form, .closed .button { margin-block-start: var(--pb-space-md); }
 a.button { display: inline-block; text-decoration: none; padding: 4px var(--pb-space-md); border-radius: var(--pb-radius-md); background: var(--pb-primary); color: var(--pb-on-primary); font-weight: var(--pb-fw-semibold); }
+
+/* The board menu (#1381): its name renamed in place, its star, the Boards switcher, the closed banner and the drawer at
+   the board's end side with its panels. */
+.board-head h1 { display: flex; align-items: center; gap: var(--pb-space-xs); }
+.board-name-button { border: 0; background: none; padding: 2px var(--pb-space-xs); font: inherit; text-align: start; overflow-wrap: anywhere; }
+.board-name-input { font-size: var(--pb-fs-xl); font-weight: var(--pb-fw-semibold); width: min(480px, 80vw); }
+.star-button { border: 0; background: none; padding: 0 var(--pb-space-xs); font-size: var(--pb-fs-xl); line-height: 1; color: var(--pb-text-3); }
+.star-button[aria-pressed="true"] { color: var(--pb-colour-amber); }
+.star-mark { margin-inline-start: var(--pb-space-xs); color: var(--pb-colour-amber); }
+.switcher-button, .board-menu-button, .join-button { font-size: var(--pb-fs-sm); }
+.board > .switcher-button { align-self: flex-start; margin-block-end: var(--pb-space-sm); }
+.board { position: relative; }
+.switcher { position: absolute; z-index: 8; inset-block-start: calc(2 * var(--pb-space-lg)); inset-inline-start: 0; display: grid; width: min(320px, 90vw); max-height: 60vh; overflow-y: auto; padding: var(--pb-space-xs); border-radius: var(--pb-radius-md); background: var(--pb-surface); box-shadow: var(--pb-shadow); }
+.switcher[hidden] { display: none; }
+.switcher a { display: flex; justify-content: space-between; padding: var(--pb-space-sm); border-radius: var(--pb-radius-sm); text-decoration: none; overflow-wrap: anywhere; }
+.switcher a:hover, .switcher a[aria-current="page"] { background: var(--pb-hover); }
+.closed-banner { margin: 0 0 var(--pb-space-md); padding: var(--pb-space-sm) var(--pb-space-md); border-radius: var(--pb-radius-md); background: var(--pb-btn2); }
+.closed-banner[hidden] { display: none; }
+.closed-banner p { margin: 0; }
+button.danger { background: var(--pb-danger); color: var(--pb-on-primary); border-color: transparent; font-weight: var(--pb-fw-semibold); }
+.closed-boards { margin-block-start: var(--pb-space-lg); }
+.closed-boards summary { cursor: pointer; color: var(--pb-text-2); margin-block-end: var(--pb-space-sm); }
+.board-menu { position: fixed; inset-block: 0; inset-inline-end: 0; z-index: 7; width: min(360px, 100vw); overflow-y: auto; padding: var(--pb-space-md); background: var(--pb-surface); box-shadow: var(--pb-shadow-modal); }
+.board-menu[hidden] { display: none; }
+.board-menu .panel-head { justify-content: space-between; margin-block-end: var(--pb-space-sm); }
+.board-menu .panel-head h2 { flex: 1 1 auto; margin: 0; font-size: var(--pb-fs-base); text-align: center; }
+.board-menu .close, .board-menu .back { border: 0; background: none; color: var(--pb-text-2); }
+.board-menu .close { font-size: var(--pb-fs-xl); line-height: 1; padding: 0 var(--pb-space-sm); }
+.board-menu h3 { font-size: var(--pb-fs-sm); font-weight: var(--pb-fw-semibold); margin: var(--pb-space-md) 0 var(--pb-space-xs); }
+.board-menu-items { display: grid; gap: 1px; }
+.board-menu-items button { border: 0; background: none; text-align: start; padding: var(--pb-space-sm); }
+.board-menu-items button:hover { background: var(--pb-hover); }
+.board-menu-items .check[aria-checked="true"]::after { content: " ✓"; }
+.board-menu-items hr { width: 100%; margin: var(--pb-space-xs) 0; border: 0; border-block-start: 1px solid var(--pb-hairline); }
+.board-menu .choices button { display: grid; gap: 2px; text-align: start; padding: var(--pb-space-sm); }
+.board-menu .choices button[aria-checked="true"] { background: var(--pb-active); }
+.board-menu .choices button span { color: var(--pb-text-2); font-size: var(--pb-fs-sm); }
+.setting { border: 0; margin: 0; padding: 0; display: grid; gap: var(--pb-space-xs); }
+.setting legend { font-size: var(--pb-fs-sm); font-weight: var(--pb-fw-medium); padding: 0; margin-block-end: var(--pb-space-xs); }
+.setting label, label.toggle, .setting.toggle { display: flex; align-items: flex-start; gap: var(--pb-space-sm); font-size: var(--pb-fs-sm); }
+.setting input, label.toggle input, .archive-items input, .bulk input { width: auto; margin-block-start: 3px; }
+.setting.toggle > span { display: grid; }
+.activity { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--pb-space-sm); }
+.activity li { display: grid; gap: 2px; padding-block: var(--pb-space-xs); border-block-end: 1px solid var(--pb-hairline); }
+.activity p { margin: 0; overflow-wrap: anywhere; }
+.activity time { font-size: var(--pb-fs-xs); color: var(--pb-text-3); }
+.archive-items { list-style: none; margin: var(--pb-space-sm) 0 0; padding: 0; display: grid; gap: var(--pb-space-xs); }
+.archive-items li { display: flex; align-items: center; gap: var(--pb-space-sm); padding: var(--pb-space-sm); border-radius: var(--pb-radius-md); background: var(--pb-column); }
+.archive-items .item-name { flex: 1 1 auto; min-width: 0; display: grid; overflow-wrap: anywhere; }
+.archive-items .note { font-size: var(--pb-fs-xs); margin: 0; }
+.bulk { flex-wrap: wrap; }
+.bulk label { display: flex; align-items: center; gap: var(--pb-space-xs); font-size: var(--pb-fs-sm); }
+.confirm { margin-block-start: var(--pb-space-sm); padding: var(--pb-space-sm); border-radius: var(--pb-radius-md); border: 1px solid var(--pb-danger); }
+.description { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* A Plan card's front as the board's settings say: its complete mark, and card aging. */
+.card.complete { display: flex; align-items: flex-start; gap: var(--pb-space-xs); }
+.complete-badge { flex: none; order: -1; width: 16px; height: 16px; border-radius: var(--pb-radius-full); background: var(--pb-colour-green); }
+.complete-badge::before { content: "✓"; display: block; text-align: center; font-size: var(--pb-fs-xs); line-height: 16px; color: var(--pb-on-primary); }
+.canvas[data-aging="fade"] .card[data-age="1"] { opacity: .75; }
+.canvas[data-aging="fade"] .card[data-age="2"] { opacity: .55; }
+.canvas[data-aging="fade"] .card[data-age="3"] { opacity: .4; }
+.canvas[data-aging="wear"] .card[data-age="1"] { filter: sepia(.3); }
+.canvas[data-aging="wear"] .card[data-age="2"] { filter: sepia(.6); transform: rotate(-.5deg); }
+.canvas[data-aging="wear"] .card[data-age="3"] { filter: sepia(.9) contrast(.9); transform: rotate(.8deg); }
+/* Covers turned off on the board: a card's cover (a later ticket of #1365) is not drawn on its front. */
+.canvas[data-covers="off"] .cover { display: none; }

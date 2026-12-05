@@ -71,19 +71,24 @@ function page(at,title,body,canChange=writes(at.role)) {
   +`<button type="button" id="shortcuts-close">${escape(t('close'))}</button></div></body></html>`;
 }
 /**
- * The Company's boards, and the form that makes one for a Member who may write.
+ * The Company's boards, the person's starred ones first and marked (#1381), the form that makes one for a Member who may
+ * write, and the closed boards, each opened to reopen or delete it.
  * @param {NonNullable<ReturnType<typeof cameThroughGate>>} at @param {import('./db.mjs').Board[]} boards @param {boolean} refused
+ * @param {import('./db.mjs').Board[]} [closed]
  */
-function homePage(at,boards,refused=false) {
+function homePage(at,boards,refused=false,closed=[]) {
  const t=wordsOf(at.language);
- const list=boards.length?`<ul class="boards">${boards.map(board=>`<li><a href="b/${escape(board.id)}" aria-label="${escape(t('openBoard',board.name))}"><bdi>${escape(board.name)}</bdi></a></li>`).join('')}</ul>`
+ const link=(/** @type {import('./db.mjs').Board} */ board)=>`<li${board.starred?' class="starred"':''}><a href="b/${escape(board.id)}" aria-label="${escape(t(board.starred?'openStarredBoard':'openBoard',board.name))}"><bdi>${escape(board.name)}</bdi>`
+  +`${board.starred?`<span class="star-mark" aria-hidden="true">★</span>`:''}</a></li>`;
+ const list=boards.length?`<ul class="boards">${boards.map(link).join('')}</ul>`
   :`<p class="empty">${escape(t('noBoards'))}</p>`;
  const make=writes(at.role)?`<form class="make" method="post" action="boards"><label for="board-name">${escape(t('boardName'))}</label>`
   +`<input id="board-name" name="name" type="text" dir="auto" maxlength="200" required autocomplete="off">`
   +`<label for="board-visibility">${escape(t('visibility'))}</label><select id="board-visibility" name="visibility">`
   +['company','private','public'].map(one=>`<option value="${one}">${escape(t(visibilityWords[/** @type {'company'} */(one)]))}</option>`).join('')+'</select>'
   +`<button type="submit">${escape(t('makeBoard'))}</button>${refused?`<p class="error" role="alert">${escape(t('boardNameNeeded'))}</p>`:''}</form>`:'';
- return page(at,t('planBoards'),`<main class="home"><header><h1>${escape(t('planBoards'))}</h1></header>${make}${list}</main>`);
+ const closedBoards=closed.length?`<details class="closed-boards"><summary>${escape(t('closedBoards',String(closed.length)))}</summary><ul class="boards">${closed.map(link).join('')}</ul></details>`:'';
+ return page(at,t('planBoards'),`<main class="home"><header><h1>${escape(t('planBoards'))}</h1></header>${make}${list}${closedBoards}</main>`);
 }
 const visibilityWords=/** @type {const} */({private:'visibilityPrivate',company:'visibilityCompany',public:'visibilityPublic'});
 /**
@@ -95,10 +100,10 @@ function boardPage(at,board,card,settings) {
  const t=wordsOf(at.language);
  const role=board.role?t('yourRole',t(roleWords[board.role])):t(at.role===visitor?'publicReadOnly':'notOnBoard');
  return page(at,board.name,`<main class="board${settings.colourBlind?' colour-blind':''}" id="board" data-board="${escape(board.id)}"${card?` data-card="${escape(card)}"`:''} data-person="${escape(at.person)}" data-role="${escape(board.role??'')}" data-member="${board.member}"`
-  +` data-visibility="${escape(board.visibility)}" data-visitor="${at.role===visitor}">${at.role===visitor?'':`<a class="back" href="./">${escape(t('allBoards'))}</a>`}<header class="board-head">`
+  +` data-visibility="${escape(board.visibility)}" data-visitor="${at.role===visitor}" data-closed="${board.closed}">${at.role===visitor?'':`<a class="back" href="./">${escape(t('allBoards'))}</a>`}<header class="board-head">`
   +`<h1 id="board-name"><bdi>${escape(board.name)}</bdi></h1><p class="role" id="your-role">${escape(role)}</p><div class="board-tools" id="board-tools"></div>`
   +`<p class="live" id="live" data-live="${at.role===visitor?'off':'opening'}" data-open="${escape(t('live'))}" data-reconnecting="${escape(t('liveReconnecting'))}" data-closed="${escape(t('liveClosed'))}" aria-live="polite"></p></header>`
-  +`<div class="canvas" id="canvas"></div></main>`,board.role==='admin'||board.role==='member');
+  +`<div class="canvas" id="canvas"></div></main>`,!board.closed&&(board.role==='admin'||board.role==='member'));
 }
 /**
  * A private board's address opened by a Member of the Company who is not on it: nothing of the board is shown, and
@@ -114,14 +119,15 @@ function privatePage(at,board) {
 }
 /**
  * An invite link opened by a Member of the Company: the board it leads to and the role it gives them, and a button
- * that joins. @param {NonNullable<ReturnType<typeof cameThroughGate>>} at @param {string} token @param {{board:string,name:string,role:keyof typeof roleWords,member:boolean}} invitation
+ * that joins. @param {NonNullable<ReturnType<typeof cameThroughGate>>} at @param {string} token @param {{board:string,name:string,role:keyof typeof roleWords,member:boolean,closed?:boolean}} invitation
  */
 function invitationPage(at,token,invitation) {
  const t=wordsOf(at.language);
+ // A closed board takes no one by its link until it is reopened (#1381).
  const act=invitation.member?`<a class="button" href="b/${escape(invitation.board)}">${escape(t('openBoard',invitation.name))}</a>`
-  :`<form method="post" action="join/${escape(token)}"><button type="submit">${escape(t('joinBoard'))}</button></form>`;
+  :invitation.closed?'':`<form method="post" action="join/${escape(token)}"><button type="submit">${escape(t('joinBoard'))}</button></form>`;
  return page(at,invitation.name,`<main class="home closed"><a class="back" href="./">${escape(t('allBoards'))}</a><h1><bdi>${escape(invitation.name)}</bdi></h1>`
-  +`<p>${escape(invitation.member?t('alreadyOnBoard'):t('invitedAs',t(roleWords[invitation.role])))}</p>${act}</main>`);
+  +`<p>${escape(invitation.member?t('alreadyOnBoard'):invitation.closed?t('closedInvitation'):t('invitedAs',t(roleWords[invitation.role])))}</p>${act}</main>`);
 }
 
 /** @param {import('node:http').ServerResponse} response */
@@ -193,8 +199,18 @@ const routes=[
  ['GET',new RegExp(`^/api/boards/${id}/activity$`,'i'),async(store,by,[board],request)=>{
   const asked=new URL(request.url??'/','http://plan-board').searchParams;
   const before=Number(asked.get('before'));
-  return [200,await store.activity(by,board,{before:Number.isSafeInteger(before)&&before>0?before:undefined})];
+  return [200,await store.activity(by,board,{before:Number.isSafeInteger(before)&&before>0?before:undefined,only:asked.get('only')==='comments'?'comments':undefined})];
  }],
+ // The board menu (#1381): a person's own star and watch (a Viewer's too), a copy, a closed board deleted, joining a
+ // board whose Company editing is on, and its archived items.
+ ['PUT',new RegExp(`^/api/boards/${id}/star$`,'i'),async(store,by,[board],request)=>[200,await store.star(by,board,await bodyOf(request))],true],
+ ['PUT',new RegExp(`^/api/boards/${id}/watch$`,'i'),async(store,by,[board],request)=>[200,await store.watchBoard(by,board,await bodyOf(request))],true],
+ ['POST',new RegExp(`^/api/boards/${id}/copy$`,'i'),async(store,by,[board],request)=>[201,await store.copyBoard(by,board,await bodyOf(request))]],
+ ['DELETE',new RegExp(`^/api/boards/${id}$`,'i'),async(store,by,[board])=>[200,await store.deleteBoard(by,board)]],
+ ['POST',new RegExp(`^/api/boards/${id}/join$`,'i'),async(store,by,[board])=>[201,await store.joinBoard(by,board)]],
+ ['GET',new RegExp(`^/api/boards/${id}/archived$`,'i'),async(store,by,[board],request)=>
+  [200,await store.archived(by,board,new URL(request.url??'/','http://plan-board').searchParams.get('q')?.slice(0,512)??'')]],
+ ['POST',new RegExp(`^/api/boards/${id}/archived$`,'i'),async(store,by,[board],request)=>[200,await store.archivedAct(by,board,await bodyOf(request))]],
  ['POST',new RegExp(`^/api/boards/${id}/lists$`,'i'),async(store,by,[board],request)=>[201,await store.addList(by,board,await bodyOf(request))]],
  ['PATCH',new RegExp(`^/api/lists/${id}$`,'i'),async(store,by,[list],request)=>[200,await store.changeList(by,list,await bodyOf(request))]],
  ['POST',new RegExp(`^/api/lists/${id}/cards$`,'i'),async(store,by,[list],request)=>[201,await store.addCard(by,list,await bodyOf(request))]],
@@ -251,7 +267,7 @@ export function planBoardServer({key,store}) {
   const by={person:at.person,company:at.company,role:at.role};
   const send=(/** @type {string} */ html,status=200)=>response.writeHead(status,pageHeaders).end(request.method==='HEAD'?undefined:html);
   const seeOther=(/** @type {string} */ to)=>response.writeHead(303,{Location:`${at.prefix}/${to}`,'Cache-Control':'no-store'}).end();
-  if(reading&&path==='/') return send(homePage(at,await store.boards(by)));
+  if(reading&&path==='/') return send(homePage(at,await store.boards(by),false,await store.boards(by,{closed:true})));
   const opened=reading&&/^\/b\/([^/]+)$/.exec(path);
   if(opened) {
    const board=await store.board(by,opened[1]);
@@ -279,20 +295,28 @@ export function planBoardServer({key,store}) {
    try {
     if(reading) return send(invitationPage(at,invited[1],await store.invitation(by,invited[1])));
     if(request.method==='POST') return seeOther(`b/${(await store.join(by,invited[1])).board}`);
-   } catch(error) { if(error instanceof Refused&&error.status===404) return missing(response); throw error; }
+   } catch(error) {
+    if(error instanceof Refused&&error.status===404) return missing(response);
+    // Closed while its link was open: the link's page says so.
+    if(error instanceof Refused&&error.reason==='boardClosed') return seeOther(`join/${invited[1]}`);
+    throw error;
+   }
   }
   // A new board: made by its name, then opened at its own address. A Viewer makes none.
   if(request.method==='POST'&&path==='/boards') {
    if(!writes(at.role)) return missing(response);
    const form=await formOf(request);
    const name=boardName(form?.get('name'));
-   if(!name) return response.writeHead(400,pageHeaders).end(homePage(at,await store.boards(by),true));
+   if(!name) return response.writeHead(400,pageHeaders).end(homePage(at,await store.boards(by),true,await store.boards(by,{closed:true})));
    const board=await store.make(by,name,form?.get('visibility')??undefined);
    return seeOther(`b/${board.id}`);
   }
   // Who the gate said the person is, and the Company's boards: the API every later route of the board reads people from.
   if(reading&&path==='/api/me') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({person:at.person,company:at.company,role:at.role,language:at.language,version}));
-  if(reading&&path==='/api/boards') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(await store.boards(by)));
+  if(reading&&path==='/api/boards') {
+   const closed=new URL(request.url??'/','http://plan-board').searchParams.get('closed')==='1';
+   return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(await store.boards(by,{closed})));
+  }
   for(const [method,pattern,route,viewerMay] of routes) {
    const matched=pattern.exec(path);
    // A HEAD is answered as its GET is, with no body.
@@ -337,7 +361,8 @@ export function planBoardServer({key,store}) {
  }
  const largestFrame=64*1024;
  // Changes that may narrow who reads a board or what they may do on it (its Admins alone are told of what adminsAlone names).
- const narrowing=new Set(['board.visibility','member.role','member.removed','member.left']);
+ // A board closed, reopened, deleted or its settings changed (#1381) may change what anyone may do on it too.
+ const narrowing=new Set(['board.visibility','member.role','member.removed','member.left','board.setting','board.closed','board.reopened','board.deleted']);
  // A page that stopped reading is closed once this much waits for it, so it holds no more of the Add-on's memory; the
  // page opens another socket and reads the board again.
  const largestBehind=1024*1024;
