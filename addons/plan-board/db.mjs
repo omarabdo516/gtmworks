@@ -7,6 +7,7 @@ import { adminsAlone, uuid } from './contract.mjs';
 import { Refused } from './refused.mjs';
 import { firstLabels, isColour } from './labels.mjs';
 import { isZone, nextDue, reminders, repeats } from './dates.mjs';
+import { imageType, largestFile } from './files.mjs';
 
 // The Plan board's data (#1367, ADR 0045 item 2): a schema of its own in gtmworks's database, `plan_board`, reached by the
 // Add-on's own role, which reaches nothing of gtmworks's but the Companies its rows belong to. So a backup of the install
@@ -103,9 +104,10 @@ async function recordActivity(db,by,{board,kind,list=null,card=null,before=null,
 }
 
 const listColumns='l.id,l.name,l.position,l.archived_at as "archivedAt",l.colour,l.collapsed,l.pinned,l.card_limit as "cardLimit"';
-// A Plan card as the page draws it: its place, its name, its dates, and the people and labels on it (#1372).
+// A Plan card as the page draws it: its place, its name, its dates, the people and labels on it (#1372), and its
+// description (#1373).
 const cardColumns=`c.id,c.list_id as "list",c.name,c.position,c.start_at as "start",c.due_at as "due",c.complete,
- c.repeat,c.reminder,
+ c.repeat,c.reminder,c.description,
  coalesce((select array_agg(m.person_id order by m.added_at,m.person_id) from plan_board.card_members m where m.card_id=c.id),'{}') as members,
  coalesce((select array_agg(x.label_id order by l.created_at,l.id) from plan_board.card_labels x join plan_board.labels l on l.id=x.label_id where x.card_id=c.id),'{}') as labels`;
 const labelColumns='id,name,colour';
@@ -126,6 +128,40 @@ function dateOf(value,reason) {
  const at=new Date(value);
  if(Number.isNaN(at.getTime())) throw new Refused(400,reason);
  return at;
+}
+/**
+ * A card's description as a person wrote it (#1373): Markdown kept exactly as written, its line ends as \n, at most 16384
+ * characters; one of nothing but spaces is no description, ''. @param {unknown} value
+ */
+function descriptionOf(value) {
+ if(typeof value!=='string') throw new Refused(400,'descriptionInvalid');
+ const description=value.replace(/\r\n?/g,'\n');
+ if(!description.trim()) return '';
+ if([...description].length>16384) throw new Refused(400,'descriptionTooLong');
+ return description;
+}
+/** A file's name as its sender gave it: its folders and control characters dropped, at most 255 characters, or `image`. @param {unknown} value */
+function fileName(value) {
+ const name=(typeof value==='string'?value:'').replace(/^.*[\\/]/,'').replace(/[\u0000-\u001f\u007f]/g,'').trim();
+ return name?[...name].slice(0,255).join(''):'image';
+}
+/**
+ * A copied card's files (#1373): each of its source's copied as its own, and its description naming the copies, so it
+ * keeps its images whatever becomes of its source. @param {Connection} db @param {string} from @param {string} to @param {string} person
+ */
+async function copyFiles(db,from,to,person) {
+ const sources=await db.query('select id from plan_board.files where card_id=$1 order by added_at,id',[from]);
+ if(!sources.length) return;
+ /** @type {Map<string,string>} */
+ const copied=new Map();
+ for(const {id} of sources) {
+  const [copy]=await db.query(`insert into plan_board.files(company_id,board_id,card_id,name,type,size,bytes,added_by,added_at)
+   select f.company_id,c.board_id,c.id,f.name,f.type,f.size,f.bytes,$3,f.added_at from plan_board.files f, plan_board.cards c where f.id=$1 and c.id=$2 returning id`,[id,to,person]);
+  copied.set(id,copy.id);
+ }
+ const [{description}]=await db.query('select description from plan_board.cards where id=$1',[to]);
+ const renamed=description.replace(/files\/([0-9a-f-]{36})/gi,(/** @type {string} */ whole,/** @type {string} */ id)=>copied.has(id.toLowerCase())?`files/${copied.get(id.toLowerCase())}`:whole);
+ if(renamed!==description) await db.query('update plan_board.cards set description=$2 where id=$1',[to,renamed]);
 }
 /** A label's name: trimmed, its lines joined, at most 100 characters; it may be empty. @param {unknown} value */
 function labelName(value) {
@@ -410,7 +446,7 @@ export function boardStore(url) {
   const [found]=await db.query('select c.board_id as board from plan_board.cards c where c.id=$1 and c.company_id=$2',[idOf(id),by.company]);
   if(!found) throw notFound();
   await lockedBoard(db,by,found.board);
-  const [card]=await db.query(`select c.id,c.board_id as board,c.list_id as list,c.name,c.position,c.start_at,c.due_at,c.complete,c.repeat,c.repeat_zone,c.reminder
+  const [card]=await db.query(`select c.id,c.board_id as board,c.list_id as list,c.name,c.position,c.start_at,c.due_at,c.complete,c.repeat,c.repeat_zone,c.reminder,c.description
    from plan_board.cards c join plan_board.lists l on l.id=c.list_id where c.id=$1 and c.archived_at is null and l.archived_at is null`,[idOf(id)]);
   if(!card) throw notFound();
   // Its list moved to another board before the lock was taken: the page reads the board again.
@@ -691,13 +727,15 @@ export function boardStore(url) {
    // Each card copied on its own, so its entry names the very card it was copied from.
    const cards=[];
    for(const source of await db.query('select id from plan_board.cards where list_id=$1 and archived_at is null order by position,created_at,id',[list.id])) {
-    // With its dates, its members and its labels (#1372).
-    const [made]=await db.query(`insert into plan_board.cards as c(company_id,board_id,list_id,name,position,start_at,due_at,complete,repeat,repeat_zone,reminder,created_by)
-     select company_id,board_id,$2,name,position,start_at,due_at,complete,repeat,repeat_zone,reminder,$3 from plan_board.cards where id=$1 returning id`,[source.id,copy.id,by.person]);
+    // With its dates, its members and its labels (#1372), and its description (#1373), whose images are copied as the new
+    // card's own files and named so in it.
+    const [made]=await db.query(`insert into plan_board.cards as c(company_id,board_id,list_id,name,position,start_at,due_at,complete,repeat,repeat_zone,reminder,description,created_by)
+     select company_id,board_id,$2,name,position,start_at,due_at,complete,repeat,repeat_zone,reminder,description,$3 from plan_board.cards where id=$1 returning id`,[source.id,copy.id,by.person]);
     await db.query(`insert into plan_board.card_members(company_id,board_id,card_id,person_id,added_by,added_at)
      select company_id,board_id,$2,person_id,$3,added_at from plan_board.card_members where card_id=$1`,[source.id,made.id,by.person]);
     await db.query(`insert into plan_board.card_labels(company_id,board_id,card_id,label_id)
      select company_id,board_id,$2,label_id from plan_board.card_labels where card_id=$1`,[source.id,made.id]);
+    await copyFiles(db,source.id,made.id,by.person);
     const card=await cardRead(db,made.id);
     await recordActivity(db,by,{board:list.board,list:copy.id,card:card.id,kind:'card.created',after:{name:card.name,list:copy.id,position:card.position,copiedFrom:source.id}});
     cards.push(card);
@@ -793,6 +831,7 @@ export function boardStore(url) {
    * nothing:
    * - `{list?, position}`: moved to a position in its own list or in another open list of its board;
    * - `{name}`: its title;
+   * - `{description}`: its description (#1373), the Markdown as the person wrote it, one entry with before and after;
    * - `{dates:{start, due, repeat, reminder, zone}}`: its dates as the dates popover saves them, all four at once, each
    *   one that changed an entry (null takes one off); a repeating rule needs the time zone it was set in;
    * - `{complete, due}`: its due date marked done or not, naming the due date the person saw. A repeating card marked
@@ -800,11 +839,11 @@ export function boardStore(url) {
    *   A mark sent for a due date the card no longer has (two people marking one occurrence, or a retry after a lost
    *   answer) changes nothing, so no occurrence is skipped.
    * A card in an archived list is out of the board, and is not changed.
-   * @param {Asker} by @param {string} cardId @param {{list?:unknown,position?:unknown,name?:unknown,dates?:unknown,complete?:unknown,due?:unknown}} body
+   * @param {Asker} by @param {string} cardId @param {{list?:unknown,position?:unknown,name?:unknown,dates?:unknown,complete?:unknown,due?:unknown,description?:unknown}} body
    */
   changeCard:(by,cardId,body)=>inCompany(by.company,async db=>{
    const card=await lockedCard(db,by,cardId);
-   const asked=['position','name','dates','complete'].filter(field=>body[/** @type {'name'} */(field)]!==undefined);
+   const asked=['position','name','dates','complete','description'].filter(field=>body[/** @type {'name'} */(field)]!==undefined);
    if(asked.length!==1||(body.list!==undefined&&asked[0]!=='position')||(body.due!==undefined&&asked[0]!=='complete')) throw new Refused(400,'oneChange');
    const about=aboutCard(card);
    if(body.name!==undefined) {
@@ -817,6 +856,14 @@ export function boardStore(url) {
    }
    if(body.dates!==undefined) {
     await changeDates(db,by,card,body.dates);
+    return cardRead(db,card.id);
+   }
+   if(body.description!==undefined) {
+    const description=descriptionOf(body.description);
+    if(description!==card.description) {
+     await db.query('update plan_board.cards set description=$2 where id=$1',[card.id,description]);
+     await recordActivity(db,by,{...about,kind:'card.described',before:{description:card.description},after:{description}});
+    }
     return cardRead(db,card.id);
    }
    if(body.complete!==undefined) {
@@ -896,6 +943,39 @@ export function boardStore(url) {
    }
    return cardRead(db,card.id);
   }),
+
+  /**
+   * An image put on a Plan card from its description's editor (#1373): pasted, dropped or chosen, a PNG, JPEG, GIF or WebP
+   * read from its own bytes, up to 10 MiB. It is the card's file, an activity entry, and the description names it by its
+   * address, `files/<id>`. @param {Asker} by @param {string} cardId @param {{name?:unknown,bytes:Buffer}} file
+   */
+  addFile:(by,cardId,{name,bytes})=>inCompany(by.company,async db=>{
+   const card=await lockedCard(db,by,cardId);
+   if(!bytes.length) throw new Refused(400,'fileEmpty');
+   if(bytes.length>largestFile) throw new Refused(413,'fileTooLarge');
+   const type=imageType(bytes);
+   if(!type) throw new Refused(415,'imageOnly');
+   const [file]=await db.query(`insert into plan_board.files(company_id,board_id,card_id,name,type,size,bytes,added_by) values ($1,$2,$3,$4,$5,$6,$7,$8)
+    returning id,name,type,size`,[by.company,card.board,card.id,fileName(name),type,bytes.length,bytes,by.person]);
+   await recordActivity(db,by,{...aboutCard(card),kind:'card.file_added',after:{file:file.id,name:file.name,type,size:file.size}});
+   return {...file,address:`files/${file.id}`};
+  }),
+  /**
+   * A file of a Plan card, for anyone who reads its board (a visitor a public board's), or null: its name, its type and
+   * its bytes. @param {Asker} by @param {string} id
+   */
+  async file(by,id) {
+   if(!uuid.test(id)) return null;
+   try {
+    return await inCompany(by.company,async db=>{
+     const [found]=await db.query('select board_id as board from plan_board.files where id=$1 and company_id=$2',[id.toLowerCase(),by.company]);
+     if(!found) return null;
+     await readBoard(db,by,found.board);
+     const [file]=await db.query('select name,type,bytes from plan_board.files where id=$1',[id.toLowerCase()]);
+     return file??null;
+    },{snapshot:true});
+   } catch(error) { if(error instanceof Refused&&error.status===404) return null; throw error; }
+  },
 
   /** A new label of a board: one of the thirty colours and a name, which may be empty. @param {Asker} by @param {string} boardId @param {{name?:unknown,colour?:unknown}} body */
   makeLabel:(by,boardId,body)=>inCompany(by.company,async db=>{

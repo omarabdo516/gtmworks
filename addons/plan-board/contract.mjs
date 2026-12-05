@@ -35,8 +35,11 @@ export const adminsAlone=Object.freeze(['link.made','link.deleted','join.asked',
 const themes=new Set(['light','dark','device']);
 /** An id as Postgres writes a uuid. */
 export const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The Add-on's paths a visitor may be passed on for: a board's page, its read, and the page's own files. */
-export const visitorPath=new RegExp(`^/(?:b/${uuid.source.slice(1,-1)}|api/boards/${uuid.source.slice(1,-1)}|app\\.js|app\\.css|tokens\\.css)$`,'i');
+/**
+ * The Add-on's paths a visitor may be passed on for: a board's page, its read, the page's own files, and the files its
+ * Plan cards show (#1373), which the Add-on serves a visitor for a public board alone.
+ */
+export const visitorPath=new RegExp(`^/(?:b/${uuid.source.slice(1,-1)}|api/boards/${uuid.source.slice(1,-1)}|files/${uuid.source.slice(1,-1)}|app\\.js|markdown\\.js|app\\.css|tokens\\.css)$`,'i');
 // The address the gate serves the Add-on under: a Company's, /c/<slug>/plan/addon.
 const prefixPattern=/^\/c\/[a-z0-9-]+\/plan\/addon$/;
 

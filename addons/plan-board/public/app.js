@@ -36,8 +36,11 @@
 
   /** The Add-on's API, under the gate's address (the page's base). */
   async function api(method, path, body) {
+    // A file (an image put in a description, #1373) goes as its own bytes; anything else as JSON.
+    const file = body instanceof Blob;
     const answer = await fetch(new URL(`api/${path}`, document.baseURI), {
-      method, headers: method === 'GET' ? {} : { ...(body ? { 'Content-Type': 'application/json' } : {}), 'X-Plan-Board-Page': pageId }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin',
+      method, headers: method === 'GET' ? {} : { ...(body ? { 'Content-Type': file ? body.type || 'application/octet-stream' : 'application/json' } : {}), 'X-Plan-Board-Page': pageId },
+      body: file ? body : body ? JSON.stringify(body) : undefined, credentials: 'same-origin',
     });
     const read = await answer.json().catch(() => ({}));
     if (!answer.ok) throw Object.assign(new Error(read.error || String(answer.status)), { status: answer.status, reason: read.error });
@@ -58,7 +61,8 @@
   /** The position between two neighbours' positions (either may be missing). */
   const between = (before, after) => before !== undefined && after !== undefined ? (before + after) / 2
     : before !== undefined ? before + step : after !== undefined ? after / 2 : origin;
-  const failedWith = error => t(error?.reason === 'nameTooLong' ? 'nameTooLong' : error?.reason === 'nameMissing' ? 'nameMissing' : 'saveFailed');
+  const failures = { nameTooLong: 'nameTooLong', nameMissing: 'nameMissing', descriptionTooLong: 'descriptionTooLong', fileTooLarge: 'imageTooLarge', imageOnly: 'imageOnly' };
+  const failedWith = error => t(failures[error?.reason] ?? 'saveFailed');
 
   // ---------- one board ----------
   const boardPage = document.getElementById('board');
@@ -262,8 +266,10 @@
           // A copy of a card (#1380) has its dates, members and labels (#1372).
           const source = after.copiedFrom ? cardOf(after.copiedFrom)?.card : null;
           if (after.copiedFrom && !source) return false;
-          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null,
-            ...(source && { start: source.start, due: source.due, complete: source.complete, repeat: source.repeat, reminder: source.reminder }),
+          // A copy's images are its own files, which the page does not know of: it reads the board again (#1373).
+          if (source?.description.includes('](files/')) return false;
+          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null, description: '',
+            ...(source && { start: source.start, due: source.due, complete: source.complete, repeat: source.repeat, reminder: source.reminder, description: source.description }),
             members: [...(source?.members ?? [])], labels: [...(source?.labels ?? [])], id: entry.card, list: list.id, name: after.name, position: after.position });
           break;
         }
@@ -298,6 +304,9 @@
         }
         case 'card.completed': { const found = cardOf(entry.card); if (!found) return false; found.card.complete = after.complete; break; }
         case 'card.repeated': { const found = cardOf(entry.card); if (!found) return false; Object.assign(found.card, { start: after.start, due: after.due, complete: false }); break; }
+        // Its description (#1373); an image put on it is in the description once that is saved.
+        case 'card.described': { const found = cardOf(entry.card); if (!found) return false; found.card.description = after.description; break; }
+        case 'card.file_added': break;
         case 'label.created':
           if (!board.labels.some(label => label.id === after.label)) board.labels.push({ id: after.label, name: after.name, colour: after.colour });
           break;
@@ -431,9 +440,11 @@
       if (composer?.list === list.id && composer.after === null) cards.append(drawComposer(list));
       for (const card of list.cards) {
         // A card front opens the card at its own address on a press, or Enter once it has focus (#1372).
-        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
+        // Its badges below its name: the description's when it has one (#1373).
+        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name),
           onclick: () => { if (!dragged) openCard(card.id); },
-          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } }));
+          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } },
+        el('span', { class: 'card-name', text: card.name }), badgesOf(card)));
         if (composer?.list === list.id && composer.after === card.id) cards.append(drawComposer(list));
       }
       item.append(cards);
@@ -443,6 +454,11 @@
       if (canChange) for (const card of cards.querySelectorAll('.card')) card.addEventListener('pointerdown', event => startDrag(event, card, 'card'));
       return item;
     }
+
+    /** A card front's badges (#1373): a mark when the card has a description, read out as such. */
+    const badgesOf = card => card.description
+      ? el('span', { class: 'badges' }, el('span', { class: 'badge-description', role: 'img', 'aria-label': t('hasDescription'), title: t('hasDescription') }))
+      : null;
 
     /** A card that takes a list past its card limit says so, besides the list's own mark (#1380). */
     const warnPast = list => { if (list.cardLimit != null && list.cards.length > list.cardLimit) say(t('passedLimit', list.name)); };
@@ -835,7 +851,7 @@
     function closeCard(push = true) {
       if (!opened) return;
       const was = opened;
-      opened = null; popover = null; editing = null;
+      opened = null; popover = null; editing = null; describing = null;
       if (push) address(`b/${boardId}`);
       drawCard();
       const front = canvas.querySelector(`[data-card="${was}"]`);
@@ -869,9 +885,10 @@
       return write(method, () => `cards/${card.id}${typeof path === 'function' ? path() : path}`, body).then(made => {
         const left = changing.get(card) - 1;
         if (left) changing.set(card, left); else changing.delete(card);
-        if (!made || left) return;
-        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels']) card[field] = made[field];
+        if (!made || left) return made;
+        for (const field of ['name', 'start', 'due', 'complete', 'repeat', 'reminder', 'members', 'labels', 'description']) card[field] = made[field];
         redraw();
+        return made;
       });
     }
     function toggleMember(card, person) {
@@ -904,6 +921,8 @@
       const focused = hadFocus ? (document.activeElement.dataset.focus ?? null) : null;
       const kept = cardWindow.querySelector('.popover input[type="search"]');
       const keptAt = kept ? [kept.selectionStart, kept.selectionEnd] : null;
+      // The description being written keeps its place and its caret (#1373).
+      const writing = describing && document.activeElement === describing.area ? [describing.area.selectionStart, describing.area.selectionEnd, describing.area.scrollTop] : null;
 
       const head = el('header', { class: 'card-head' },
         canChange
@@ -934,13 +953,14 @@
 
       const box = el('section', { class: 'card-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'card-title', tabindex: '-1', 'data-open-card': card.id,
         onkeydown: event => cardKeys(event, card, list) },
-        head, title, el('div', { class: 'card-fields' }, members, labels, dates), actions, popover && drawPopover(card, list));
+        head, title, el('div', { class: 'card-fields' }, members, labels, dates), drawDescription(card), actions, popover && drawPopover(card, list));
       cardWindow.replaceChildren(box);
       cardWindow.hidden = false;
       boardInert(true);
       if (hadFocus) (focused && box.querySelector(`[data-focus="${focused}"]`) || box).focus();
       const searchInput = box.querySelector('.popover input[type="search"]');
       if (searchInput && keptAt) { searchInput.focus(); searchInput.setSelectionRange(...keptAt); }
+      if (writing && describing?.area.isConnected) { describing.area.focus(); describing.area.setSelectionRange(writing[0], writing[1]); describing.area.scrollTop = writing[2]; }
     }
     function openPopover(name) { popover = popover === name ? null : name; editing = null; search = ''; drawCard(); cardWindow.querySelector('.popover input, .popover button')?.focus(); }
 
@@ -971,7 +991,7 @@
         if (keep && name && name !== card.name) {
           card.name = name;
           const front = canvas.querySelector(`[data-card="${card.id}"]`);
-          if (front) { front.textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
+          if (front) { front.querySelector('.card-name').textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
           // Saved without drawing the card again now: the control the person pressed to leave the title still gets the press.
           saveCard(card, '', 'PATCH', { name }, { draw: false });
         } else text.value = card.name;
@@ -999,6 +1019,313 @@
         if (card.reminder !== null) parts.push(el('p', {}, el('span', { class: 'muted', text: `${t('reminder')} ` }), reminderWords[card.reminder]));
       }
       return el('div', { class: 'dates' }, parts);
+    }
+
+    // ---------- a card's description (#1373, spec #1365 story 42) ----------
+    // The description is the Markdown a person writes, kept as written and drawn from it (markdown.js) as elements, never
+    // as HTML. Pressing it, or "Add a more detailed description", opens its editor: a toolbar, `/` for its commands
+    // (headings, lists, a quote, a code block, a divider, a link, a mention, an emoji, an image), `@` for the board's
+    // people, `:` and two letters for emoji, and images pasted, dropped or chosen, each saved as the card's file and
+    // written into the text where it was put. Save (or Ctrl+Enter) saves it as one change; Cancel (or Escape) leaves it
+    // as it was. What is being written is kept while the page is open, through the card closing and others' changes, until
+    // it is saved or cancelled.
+    const { read: readMarkdown, emoji } = globalThis.planBoardMarkdown;
+    /** What is being written in each card's description, by the card's id. */
+    const drafts = new Map();
+    // The images on their way to each card, so a card closed and opened again still waits for them before it saves.
+    const uploading = new Map();
+    let uploaded = 0;
+    /** The open card's description editor while it is open: kept whole across the card being drawn again. */
+    let describing = null;
+    const largestImage = 10 * 1024 * 1024;
+    const imageTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+
+    /** A description's Markdown drawn as elements. */
+    function drawMarkdown(markdown) {
+      const inline = (pieces, linked = false) => pieces.map(piece => {
+        switch (piece.kind) {
+          case 'text': return piece.text;
+          case 'break': return el('br');
+          case 'strong': return el('strong', {}, inline(piece.inline));
+          case 'em': return el('em', {}, inline(piece.inline));
+          case 'del': return el('del', {}, inline(piece.inline));
+          case 'code': return el('code', { text: piece.text });
+          case 'link': return el('a', { href: piece.href, target: '_blank', rel: 'noopener noreferrer' }, inline(piece.inline, true));
+          // An image opens whole from its own link, but inside a link, which it is then part of.
+          case 'image': { const image = el('img', { src: piece.src, alt: piece.alt, loading: 'lazy' });
+            return linked ? image : el('a', { href: piece.src, target: '_blank', rel: 'noopener noreferrer', class: 'image' }, image); }
+          // A mention names one of the board's people as the board knows them now.
+          case 'mention': { const person = board.people.find(one => one.id === piece.person);
+            // Only one of the board's people is a mention; any other reads as the Markdown it is.
+            return person ? el('bdi', { class: 'mention', 'data-person': piece.person, text: `@${person.name}` }) : `[@${piece.name}](mention:${piece.person})`; }
+          default: return null;
+        }
+      });
+      const block = part => {
+        switch (part.kind) {
+          case 'heading': return el('p', { class: `heading h${part.level}`, role: 'heading', 'aria-level': String(3 + part.level), dir: 'auto' }, inline(part.inline));
+          case 'paragraph': return el('p', { dir: 'auto' }, inline(part.inline));
+          // A list reads in the direction of its own words, its marks on the side it starts from.
+          case 'list': return el(part.ordered ? 'ol' : 'ul', { dir: 'auto', start: part.ordered && part.start !== 1 ? String(part.start) : undefined }, part.items.map(item => el('li', {}, item.map(block))));
+          case 'quote': return el('blockquote', {}, part.blocks.map(block));
+          case 'code': return el('pre', { dir: 'ltr' }, el('code', { text: part.text }));
+          case 'rule': return el('hr');
+          default: return null;
+        }
+      };
+      return readMarkdown(markdown).map(block);
+    }
+
+    function drawDescription(card) {
+      const section = el('section', { class: 'card-description', 'aria-labelledby': 'card-description' });
+      const head = el('div', { class: 'description-head' }, el('h3', { id: 'card-description', text: t('description') }));
+      section.append(head);
+      if (canChange && drafts.has(card.id)) { section.append(editorFor(card).root); return section; }
+      if (card.description) {
+        if (canChange) head.append(el('button', { type: 'button', class: 'edit-description', 'data-focus': 'description-edit', text: t('edit'), onclick: () => startDescribing(card) }));
+        // Pressing the description opens it for writing, but for a link or an image in it, or text being selected.
+        section.append(el('div', { class: 'markdown', onclick: event => {
+          if (canChange && !event.target.closest('a') && !String(getSelection()).trim()) startDescribing(card);
+        } }, drawMarkdown(card.description)));
+      } else if (canChange) section.append(el('button', { type: 'button', class: 'add-description', 'data-focus': 'description-edit', text: t('addDescription'), onclick: () => startDescribing(card) }));
+      else section.append(el('p', { class: 'empty', text: t('noDescription') }));
+      return section;
+    }
+    function startDescribing(card) {
+      if (!drafts.has(card.id)) drafts.set(card.id, card.description);
+      drawCard();
+      const area = describing?.area;
+      if (area) { area.focus(); area.setSelectionRange(area.value.length, area.value.length); }
+    }
+    /** Leaves the editor: its text saved as the card's description, or let go. */
+    function stopDescribing(save) {
+      if (!describing) return;
+      const { card: id, area } = describing;
+      if (save && uploading.get(id) > 0) { say(t('imagesUploading')); return; }
+      drafts.delete(id);
+      describing = null;
+      const found = cardOf(id);
+      if (save && found) {
+        const description = area.value.trim() ? area.value.replace(/\r\n?/g, '\n') : '';
+        const before = found.card.description;
+        if (description !== before) {
+          found.card.description = description;
+          // The card front's badge follows at once.
+          draw();
+          // Not saved, the text written is kept as the card's draft again, unless a new one was started meanwhile.
+          saveCard(found.card, '', 'PATCH', { description }, { draw: false }).then(made => {
+            if (made || drafts.has(id)) return;
+            if (found.card.description === description) found.card.description = before;
+            drafts.set(id, area.value);
+            draw();
+            if (opened === id) drawCard();
+          });
+        }
+      }
+      drawCard();
+      cardWindow.querySelector('[data-focus="description-edit"]')?.focus();
+    }
+
+    /** The commands `/` offers, in the order they are listed. */
+    const commands = [
+      ['heading1', 'commandHeading1'], ['heading2', 'commandHeading2'], ['heading3', 'commandHeading3'], ['bulleted', 'commandBulleted'],
+      ['numbered', 'commandNumbered'], ['quote', 'commandQuote'], ['code', 'commandCode'], ['divider', 'commandDivider'],
+      ['link', 'commandLink'], ['mention', 'commandMention'], ['emoji', 'commandEmoji'], ['image', 'commandImage'],
+    ].map(([name, word]) => ({ name, word: t(word) }));
+
+    /** The open card's description editor, made once and kept while it is open. */
+    function editorFor(card) {
+      if (describing?.card === card.id) return describing;
+      const id = card.id;
+      const restored = drafts.get(id) !== card.description;
+      const area = el('textarea', { class: 'description-input', dir: 'auto', rows: '8', maxlength: '16384', 'data-focus': 'description', 'aria-label': t('description'),
+        placeholder: t('descriptionPlaceholder'), 'aria-autocomplete': 'list', 'aria-controls': 'description-suggestions' });
+      area.value = drafts.get(id) ?? '';
+      const suggestions = el('ul', { id: 'description-suggestions', class: 'suggestions', role: 'listbox', hidden: true });
+      const chooser = el('input', { type: 'file', accept: imageTypes.join(','), multiple: true, hidden: true, tabindex: '-1',
+        onchange: () => { upload([...chooser.files]); chooser.value = ''; } });
+      const save = el('button', { type: 'button', class: 'primary', 'data-focus': 'description-save', text: t('save'), onclick: () => stopDescribing(true) });
+      const tool = (word, text, act) => el('button', { type: 'button', 'aria-label': t(word), title: t(word), text,
+        // The press leaves the caret where it was in the text.
+        onpointerdown: event => event.preventDefault(), onclick: act });
+      const toolbar = el('div', { class: 'toolbar', role: 'toolbar', 'aria-label': t('formatting') },
+        tool('bold', 'B', () => wrap('**', t('boldText'))), tool('italic', 'I', () => wrap('_', t('italicText'))),
+        tool('commandHeading2', 'H', () => run('heading2')), tool('commandBulleted', '•', () => run('bulleted')), tool('commandNumbered', '1.', () => run('numbered')),
+        tool('commandLink', '🔗', () => run('link')), tool('commandMention', '@', () => run('mention')), tool('commandEmoji', '☺', () => run('emoji')),
+        tool('commandImage', '🖼', () => run('image')));
+      const root = el('div', { class: 'description-editor' }, toolbar, el('div', { class: 'suggest-at' }, area, suggestions), chooser,
+        restored ? el('p', { class: 'hint draft', text: t('draftKept') }) : null,
+        el('p', { class: 'hint', text: t('descriptionHint') }),
+        el('div', { class: 'row' }, save, el('button', { type: 'button', text: t('cancel'), onclick: () => stopDescribing(false) })));
+      const editor = { card: id, area, root, suggest: null, settle: null };
+      save.disabled = uploading.get(id) > 0;
+      describing = editor;
+
+      /** What is typed is kept, and what is typed before the caret may open a list of suggestions. */
+      const changed = () => { drafts.set(id, area.value); lookup(); };
+      /** The text from `from` to `to` replaced, as typing it would (so Undo takes it back), and what to select after. */
+      const put = (from, to, text, selectFrom = from + text.length, selectTo = selectFrom) => {
+        area.focus();
+        area.setSelectionRange(from, to);
+        if (!(text ? document.execCommand('insertText', false, text) : from === to || document.execCommand('delete'))) area.setRangeText(text, from, to, 'end');
+        area.setSelectionRange(selectFrom, selectTo);
+        changed();
+      };
+      const wrap = (mark, placeholder) => {
+        const { selectionStart: from, selectionEnd: to } = area;
+        const inner = area.value.slice(from, to) || placeholder;
+        put(from, to, `${mark}${inner}${mark}`, from + mark.length, from + mark.length + inner.length);
+      };
+      /** The caret's line begun with `mark` in place of the mark it had (a heading's, a list's, a quote's). */
+      const prefix = mark => {
+        const caret = area.selectionStart;
+        const start = area.value.lastIndexOf('\n', caret - 1) + 1;
+        const had = /^(?:#{1,6} |[-*+] |\d{1,9}[.)] |> )?/.exec(area.value.slice(start))[0];
+        put(start, start + had.length, mark, Math.max(start + mark.length, caret - had.length + mark.length));
+      };
+      /** A block on lines of its own, a blank line before it. */
+      const block = (text, inside = text.length) => {
+        const { selectionStart: from, selectionEnd: to, value } = area;
+        const before = from === 0 ? '' : value.slice(0, from).endsWith('\n\n') ? '' : value[from - 1] === '\n' ? '\n' : '\n\n';
+        const after = to === value.length || value[to] === '\n' ? '' : '\n';
+        put(from, to, `${before}${text}${after}`, from + before.length + inside);
+      };
+      let emojiAsked = -1;
+      const run = name => {
+        const { selectionStart: from, selectionEnd: to, value } = area;
+        const selected = value.slice(from, to);
+        switch (name) {
+          case 'heading1': return prefix('# ');
+          case 'heading2': return prefix('## ');
+          case 'heading3': return prefix('### ');
+          case 'bulleted': return prefix('- ');
+          case 'numbered': return prefix('1. ');
+          case 'quote': return prefix('> ');
+          case 'code': return block(`\`\`\`\n${selected}\n\`\`\``, 4 + selected.length);
+          case 'divider': return block('---\n');
+          case 'link': { const text = selected || t('linkText'); return put(from, to, `[${text}](https://)`, from + text.length + 3, from + text.length + 11); }
+          // A mention or an emoji begins as its mark, and the list of people or emoji opens on it.
+          case 'mention': return put(from, to, `${from > 0 && !/\s/.test(value[from - 1]) ? ' ' : ''}@`);
+          case 'emoji': { const space = from > 0 && !/\s/.test(value[from - 1]) ? ' ' : ''; emojiAsked = from + space.length; return put(from, to, `${space}:`); }
+          case 'image': return chooser.click();
+        }
+      };
+
+      // ---------- the list `/`, `@` and `:` open ----------
+      const shown = () => editor.suggest && editor.suggest.items.length > 0;
+      function lookup() {
+        const caret = area.selectionStart;
+        const before = area.value.slice(0, caret);
+        let found;
+        if (caret !== area.selectionEnd) editor.suggest = null;
+        else if ((found = /(?:^|\s)\/([\p{L}\p{N}]{0,20})$/u.exec(before))) {
+          const query = found[1].toLocaleLowerCase();
+          editor.suggest = { kind: 'command', from: caret - found[1].length - 1, items: commands.filter(one => one.word.toLocaleLowerCase().includes(query) || one.name.startsWith(query)) };
+        } else if ((found = /(?:^|\s)@([^\s@[\]()]{0,40})$/u.exec(before))) {
+          const query = found[1].toLocaleLowerCase();
+          editor.suggest = { kind: 'mention', from: caret - found[1].length - 1, items: board.people.filter(one => one.name.toLocaleLowerCase().includes(query)).slice(0, 8) };
+        } else if ((found = /(?:^|\s):([a-z0-9_+-]{0,30})$/i.exec(before)) && (found[1].length >= 2 || emojiAsked === caret - found[1].length - 1)) {
+          const query = found[1].toLowerCase();
+          editor.suggest = { kind: 'emoji', from: caret - found[1].length - 1, items: [...emoji.filter(one => one.name.startsWith(query)), ...emoji.filter(one => !one.name.startsWith(query) && one.name.includes(query))].slice(0, 8) };
+        } else editor.suggest = null;
+        if (editor.suggest) editor.suggest.index = 0;
+        showSuggestions();
+      }
+      function showSuggestions() {
+        const open = shown();
+        suggestions.hidden = !open;
+        if (!open) { area.removeAttribute('aria-activedescendant'); suggestions.replaceChildren(); return; }
+        const { kind, items, index } = editor.suggest;
+        suggestions.setAttribute('aria-label', t(kind === 'command' ? 'commands' : kind === 'mention' ? 'boardMembers' : 'commandEmoji'));
+        suggestions.replaceChildren(...items.map((item, at) => el('li', { id: `suggestion-${at}`, role: 'option', 'aria-selected': String(at === index),
+          onpointerdown: event => event.preventDefault(), onclick: () => { editor.suggest.index = at; pick(); } },
+        kind === 'command' ? item.word
+          : kind === 'mention' ? [el('span', { class: 'face', 'aria-hidden': 'true' }, initials(item.name)), el('bdi', { text: item.name })]
+            : [el('span', { class: 'emoji', 'aria-hidden': 'true', text: item.character }), el('span', { dir: 'ltr', text: `:${item.name}:` })])));
+        area.setAttribute('aria-activedescendant', `suggestion-${index}`);
+      }
+      function pick() {
+        const { kind, from, items, index } = editor.suggest;
+        const item = items[index];
+        const caret = area.selectionStart;
+        editor.suggest = null;
+        emojiAsked = -1;
+        if (kind === 'command') { put(from, caret, ''); run(item.name); return; }
+        // A mention keeps the person's id with the name they had, so it still names them if they change it.
+        if (kind === 'mention') { put(from, caret, `[@${item.name.replace(/[[\]]/g, '')}](mention:${item.id}) `); return; }
+        put(from, caret, item.character);
+      }
+
+      // ---------- images: pasted, dropped or chosen ----------
+      /** Puts an image's address, or nothing if it was not saved, where the line saying it was on its way is. */
+      editor.settle = (waiting, now) => {
+        save.disabled = uploading.get(id) > 0;
+        const at = area.value.indexOf(waiting);
+        if (at === -1) return;
+        const caret = [area.selectionStart, area.selectionEnd];
+        put(at, at + waiting.length, now);
+        const moved = position => position >= at + waiting.length ? position - waiting.length + now.length : position;
+        area.setSelectionRange(moved(caret[0]), moved(caret[1]));
+      };
+      function upload(files) {
+        for (const file of files) {
+          if (!imageTypes.includes(file.type)) { say(t('imageOnly')); continue; }
+          if (file.size > largestImage) { say(t('imageTooLarge')); continue; }
+          // Where it goes is held by a line saying it is on its way, which its address replaces once it is saved.
+          const name = (file.name || 'image').replace(/[[\]\r\n]/g, ' ');
+          const waiting = `![${t('uploadingImage', name)}](uploading-${++uploaded})`;
+          const { selectionStart: from, selectionEnd: to } = area;
+          put(from, to, waiting);
+          uploading.set(id, (uploading.get(id) ?? 0) + 1);
+          save.disabled = true;
+          write('POST', `cards/${id}/files?name=${encodeURIComponent(file.name || 'image')}`, file).then(made => {
+            uploading.set(id, uploading.get(id) - 1);
+            const now = made ? `![${name}](${made.address})` : '';
+            // In the card's editor if it is open, else in the draft kept while the card was closed; text that was
+            // saved or let go meanwhile is left as it is.
+            if (describing?.card === id) describing.settle(waiting, now);
+            else if (drafts.has(id)) drafts.set(id, drafts.get(id).replace(waiting, () => now));
+          });
+        }
+      }
+      area.addEventListener('paste', event => {
+        const files = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'));
+        if (!files.length) return;
+        event.preventDefault();
+        upload(files);
+      });
+      area.addEventListener('dragover', event => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); });
+      area.addEventListener('drop', event => {
+        const files = [...(event.dataTransfer?.files ?? [])];
+        if (!files.length) return;
+        event.preventDefault();
+        upload(files);
+      });
+
+      area.addEventListener('input', changed);
+      area.addEventListener('click', lookup);
+      area.addEventListener('keyup', event => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) lookup(); });
+      area.addEventListener('blur', () => { editor.suggest = null; showSuggestions(); });
+      area.addEventListener('keydown', event => {
+        if (event.isComposing) return;
+        const mod = event.ctrlKey || event.metaKey;
+        if (shown()) {
+          const { items } = editor.suggest;
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            editor.suggest.index = (editor.suggest.index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+            showSuggestions();
+            return;
+          }
+          if ((event.key === 'Enter' && !mod) || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); pick(); return; }
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); editor.suggest = null; emojiAsked = -1; showSuggestions(); return; }
+        }
+        // Escape leaves the description as it was, and the card stays open.
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopDescribing(false); return; }
+        if (mod && event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); stopDescribing(true); return; }
+        if (mod && !event.shiftKey && !event.altKey && (event.key === 'b' || event.key === 'i')) { event.preventDefault(); if (event.key === 'b') wrap('**', t('boldText')); else wrap('_', t('italicText')); }
+      });
+      return editor;
     }
 
     function drawPopover(card, list) {

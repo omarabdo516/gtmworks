@@ -204,20 +204,25 @@ test('a board\'s socket opens for a person who reads the board alone, sends a bo
  assert.equal(watching.size,0);
 });
 
-test('a Viewer\'s write to the board or a Plan card is refused before the board is asked, and a board\'s page carries the board its script draws (#1368, #1372)',async()=>{
+test('a Viewer\'s write to the board or a Plan card is refused before the board is asked, and a board\'s page carries the board its script draws (#1368, #1372, #1373)',async()=>{
  const write=(method,path)=>fetch(`http://127.0.0.1:${port}${path}`,{method,headers:{...gate(),'content-type':'application/json'},body:JSON.stringify({name:'Ideas'})});
  for(const [method,path] of [['POST','/api/boards'],['POST',`/api/boards/${plan.id}/lists`],['PATCH',`/api/lists/${plan.id}`],['POST',`/api/lists/${plan.id}/cards`],['PATCH',`/api/cards/${plan.id}`],
   // The open card's writes (#1372).
   ['POST',`/api/cards/${plan.id}/members`],['DELETE',`/api/cards/${plan.id}/members/${person}`],['POST',`/api/cards/${plan.id}/labels`],
   ['DELETE',`/api/cards/${plan.id}/labels/${plan.id}`],['POST',`/api/boards/${plan.id}/labels`],['PATCH',`/api/labels/${plan.id}`],['DELETE',`/api/labels/${plan.id}`],
-  // The list menu's acts (#1380).
-  ...['copy','move-cards','sort','archive-cards'].map(act=>['POST',`/api/lists/${plan.id}/${act}`])]) {
+  // The list menu's acts (#1380), and an image put in a card's description (#1373).
+  ...['copy','move-cards','sort','archive-cards'].map(act=>['POST',`/api/lists/${plan.id}/${act}`]),['POST',`/api/cards/${plan.id}/files`]]) {
   const refused=await write(method,path);
   assert.deepEqual([refused.status,await refused.json()],[403,{error:'readOnly'}],`${method} ${path} as a Viewer`);
  }
  const page=await (await ask(`/b/${plan.id}`,gate())).text();
  assert.match(page,new RegExp(`data-board="${plan.id}"`));
  assert.match(page,/<script type="application\/json" id="words">/);
+ // The script that reads a card's description, served beside the page's own (#1373).
+ assert.match(page,/<script src="markdown\.js" defer><\/script><script src="app\.js" defer><\/script>/);
+ const reader=await ask('/markdown.js',gate());
+ assert.equal(reader.status,200);
+ assert.match(await reader.text(),/globalThis\.planBoardMarkdown/);
 });
 
 test('a socket that sends a frame larger than the Add-on keeps is closed as too big, and the Add-on still answers',{timeout:10000},async()=>{

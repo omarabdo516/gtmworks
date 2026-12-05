@@ -401,3 +401,42 @@ test('the open card\'s changes by one person, its members, labels, dates and a m
   expect(reads).toBe(0);
  } finally { await Promise.all([one.context.close(),other.context.close()]); }
 });
+
+test('a Plan card\'s description saved by one person reaches another\'s open card and its card front within a second, and what the other is writing stays as they wrote it (#1373)',async({browser})=>{
+ const one=await signedIn(browser,'reviewer@example.com');
+ const other=await signedIn(browser,'manager@example.com');
+ try {
+  const {board,card}=await boardWith(one.page.request,'Described together',['Ideas']);
+  await other.page.goto(`${frame}/c/${card}`);
+  const theirs=inside(other.page);
+  await expect(theirs.locator('#live')).toHaveText(en.live);
+  const open=theirs.getByRole('dialog',{name:'One'});
+  await expect(open.getByRole('button',{name:en.addDescription})).toBeVisible();
+  await mark(other.page);
+  let reads=0;
+  other.page.on('request',asked=>{ if(asked.method()==='GET'&&new URL(asked.url()).pathname===`${addon}/api/boards/${board}`) reads++; });
+  // Saved by the first person: read on the second's open card, and its card front gets the badge.
+  expect((await call(one.page.request,'PATCH',`cards/${card}`,{description:'## Goal\nMore **sign-ups**'})).status).toBe(200);
+  await expect(open.locator('.markdown').getByRole('heading',{name:'Goal'})).toBeVisible({timeout:second});
+  await expect(open.locator('.markdown strong')).toHaveText('sign-ups');
+  await expect(theirs.locator(`#canvas [data-card="${card}"] .badge-description`)).toHaveCount(1);
+  // The second person writes; the first saves again meanwhile; what the second is writing stays, caret and all.
+  await open.getByRole('button',{name:en.edit,exact:true}).click();
+  const text=open.getByRole('textbox',{name:en.description});
+  await other.page.keyboard.press('Control+End');
+  await other.page.keyboard.type('\nMine');
+  expect((await call(one.page.request,'PATCH',`cards/${card}`,{description:'## Goal\nTheirs'})).status).toBe(200);
+  await expect.poll(()=>theirs.locator('body').evaluate(()=>document.querySelectorAll('[data-card] .badge-description').length),{timeout:second}).toBe(1);
+  await other.page.keyboard.type(' too');
+  await expect(text).toHaveValue('## Goal\nMore **sign-ups**\nMine too');
+  await expect(text).toBeFocused();
+  // Taken off: no description, and no badge.
+  await open.getByRole('button',{name:en.cancel}).click();
+  await expect(open.locator('.markdown').getByText('Theirs')).toBeVisible({timeout:second});
+  expect((await call(one.page.request,'PATCH',`cards/${card}`,{description:''})).status).toBe(200);
+  await expect(open.getByRole('button',{name:en.addDescription})).toBeVisible({timeout:second});
+  await expect(theirs.locator(`#canvas [data-card="${card}"] .badge-description`)).toHaveCount(0);
+  expect(await stayed(other.page)).toBe(true);
+  expect(reads).toBe(0);
+ } finally { await Promise.all([one.context.close(),other.context.close()]); }
+});

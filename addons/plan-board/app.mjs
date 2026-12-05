@@ -7,6 +7,7 @@ import { adminsAlone, cameThroughGate, uuid, visitor, visitorPath } from './cont
 import { frameReader } from './frames.mjs';
 import { Refused } from './refused.mjs';
 import { colours } from './labels.mjs';
+import { largestFile } from './files.mjs';
 
 // The Plan board Add-on (ADR 0045, spec #1365, #1366): a program of its own, built into its own image and run as its own
 // container on the install's network with no published port. People reach it only through gtmworks's web server, under
@@ -38,7 +39,7 @@ const escape=(/** @type {string} */ text)=>text.replace(/[&<>"']/g,mark=>`&#${ma
 
 // The Add-on's own files, read once: its script, its look and gtmworks's design values (scripts/plan-board-tokens.mjs).
 /** @type {Record<string,{type:string,body:Buffer}>} */
-const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8']]
+const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/markdown.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8']]
  .map(([path,type])=>[path,{type,body:readFileSync(join(here,'public',path.slice(1)))}]));
 
 const roleWords=/** @type {const} */({admin:'roleAdmin',member:'roleMember',observer:'roleObserver'});
@@ -57,7 +58,7 @@ function page(at,title,body,canChange=writes(at.role)) {
  const said=JSON.stringify(catalogues[at.language]).replace(/</g,'\\u003c');
  return `<!doctype html><html lang="${at.language}" dir="${at.language==='ar'?'rtl':'ltr'}" style="color-scheme:${scheme}"><head><meta charset="utf-8">`
   +`<meta name="viewport" content="width=device-width, initial-scale=1"><base href="${escape(at.prefix)}/"><title>${escape(title)}</title>`
-  +`<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css"><script src="app.js" defer></script></head>`
+  +`<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css"><script src="markdown.js" defer></script><script src="app.js" defer></script></head>`
   +`<body data-plan-board-version="${escape(version)}" data-role="${escape(at.role)}" data-can-change="${canChange}">${body}`
   +`<script type="application/json" id="words">${said}</script>`
   +`<script type="application/json" id="colours">${JSON.stringify(colours)}</script>`
@@ -153,6 +154,24 @@ function bodyOf(request) {
   request.on('error',reject);
  });
 }
+/**
+ * A file's bytes as sent, at most `largestFile`, or a Refused (413) past it, answered at once as bodyOf answers.
+ * @param {import('node:http').IncomingMessage} request @returns {Promise<Buffer>}
+ */
+function bytesOf(request) {
+ return new Promise((resolve,reject)=>{
+  /** @type {Buffer[]} */
+  const parts=[];
+  let size=0;
+  request.on('data',(/** @type {Buffer} */ part)=>{
+   if(size>largestFile) return;
+   size+=part.length;
+   if(size>largestFile) { parts.length=0; reject(new Refused(413,'fileTooLarge')); } else parts.push(part);
+  });
+  request.on('end',()=>{ if(size<=largestFile) resolve(Buffer.concat(parts)); });
+  request.on('error',reject);
+ });
+}
 
 // The board's API: a route by its method and its path, with the ids its path names. Who may make each change is the
 // store's to say, from the person's role on the board (db.mjs, #1370): an Observer is refused every change (403), a
@@ -210,6 +229,9 @@ const routes=[
  ['POST',new RegExp(`^/api/cards/${id}/labels$`,'i'),async(store,by,[card],request)=>[200,await store.addCardLabel(by,card,await bodyOf(request))]],
  ['DELETE',new RegExp(`^/api/cards/${id}/labels/${id}$`,'i'),async(store,by,[card,label])=>[200,await store.removeCardLabel(by,card,label)]],
  ['GET',new RegExp(`^/api/cards/${id}/reminders$`,'i'),async(store,by,[card])=>[200,await store.reminders(by,card)]],
+ // An image put on a card from its description's editor (#1373): the file's own bytes, its name in the address.
+ ['POST',new RegExp(`^/api/cards/${id}/files$`,'i'),async(store,by,[card],request)=>
+  [201,await store.addFile(by,card,{name:new URL(request.url??'/','http://plan-board').searchParams.get('name'),bytes:await bytesOf(request)})]],
  ['POST',new RegExp(`^/api/boards/${id}/labels$`,'i'),async(store,by,[board],request)=>[201,await store.makeLabel(by,board,await bodyOf(request))]],
  ['PATCH',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label],request)=>[200,await store.changeLabel(by,label,await bodyOf(request))]],
  ['DELETE',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label])=>[200,await store.deleteLabel(by,label)]],
@@ -293,6 +315,16 @@ export function planBoardServer({key,store}) {
   // Who the gate said the person is, and the Company's boards: the API every later route of the board reads people from.
   if(reading&&path==='/api/me') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify({person:at.person,company:at.company,role:at.role,language:at.language,version}));
   if(reading&&path==='/api/boards') return response.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store'}).end(JSON.stringify(await store.boards(by)));
+  // A Plan card's file (#1373), shown in its description: for anyone who reads its board, a visitor a public board's. Only
+  // an image the store read from its own bytes is ever served, and as nothing but that image.
+  const filed=reading&&/^\/files\/([^/]+)$/.exec(path);
+  if(filed&&store.file) {
+   const file=await store.file(by,filed[1]);
+   if(!file) return missing(response);
+   return response.writeHead(200,{'Content-Type':file.type,'Content-Length':file.bytes.length,'Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff',
+    'Content-Security-Policy':"default-src 'none'; sandbox",'Content-Disposition':`inline; filename*=UTF-8''${encodeURIComponent(file.name)}`})
+    .end(request.method==='HEAD'?undefined:file.bytes);
+  }
   for(const [method,pattern,route,viewerMay] of routes) {
    const matched=pattern.exec(path);
    // A HEAD is answered as its GET is, with no body.

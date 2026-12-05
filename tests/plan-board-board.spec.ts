@@ -344,6 +344,98 @@ test('through the gate, a Plan card\'s title, members, labels and dates are set,
  }
 });
 
+/** A PNG of one pixel, as a person pastes it. */
+const pixel=Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8cfc0f01f00050001ff89993d1d0000000049454e44ae426082','hex');
+/** A file put on a card through the gate, as the description's editor sends it: its own bytes, its name in the address. */
+async function upload(request:APIRequestContext,card:string,name:string,bytes:Buffer,type='image/png',prefix=addon) {
+ const answer=await request.fetch(`${prefix}/api/cards/${card}/files?name=${encodeURIComponent(name)}`,{method:'POST',headers:{'content-type':type},data:bytes});
+ return {status:answer.status(),body:await answer.json().catch(()=>null)};
+}
+
+test('through the gate, a Plan card\'s description is kept as the Markdown written and reads back the same, and its images are the card\'s files, each an activity entry (#1373)',async({browser})=>{
+ const {context,page}=await signedIn(browser,'reviewer@example.com');
+ const viewer=await signedIn(browser,'viewer@example.com');
+ const other=await signedIn(browser,'multi@example.com','/c/aleem/home');
+ const request=page.request;
+ const manager='20000000-0000-0000-0000-000000000002';
+ try {
+  const board=(await call(request,'POST','boards',{name:'Briefs'})).body.id;
+  const list=(await call(request,'POST',`boards/${board}/lists`,{name:'Ideas'})).body.id;
+  const card=(await call(request,'POST',`lists/${list}/cards`,{name:'Launch'})).body;
+  expect(card.description).toBe('');
+  const since=(await activity(request,board))[0].id;
+  // An image pasted into the editor is the card's file, under the Add-on's own address, read from its own bytes.
+  const image=await upload(request,card.id,'cover.png',pixel);
+  expect(image).toMatchObject({status:201,body:{name:'cover.png',type:'image/png',size:pixel.length}});
+  expect(image.body.address).toBe(`files/${image.body.id}`);
+  const served=await request.get(`${addon}/${image.body.address}`);
+  expect(served.status()).toBe(200);
+  expect(served.headers()).toMatchObject({'content-type':'image/png','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; sandbox"});
+  expect(Buffer.from(await served.body()).equals(pixel)).toBe(true);
+  // What every slash command writes, a mention, an emoji and the image, kept exactly as written: line ends as \n, the
+  // spaces and the blank lines a person typed.
+  const written=['# Brief','## Goal  ','### Audience','','- **Bold** and _italic_ and `code`','  - nested','1. first','2. second','','> a quote',
+   '```','const a = 1;','```','','---','',`Ask [@مدير](mention:${manager}) for a [link](https://example.com) 🎉`,'',`![cover.png](${image.body.address})`,'  '].join('\r\n');
+  const kept=written.replace(/\r\n/g,'\n');
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:written})).body.description).toBe(kept);
+  let read=(await call(request,'GET',`boards/${board}`)).body;
+  expect(read.lists[0].cards[0].description).toBe(kept);
+  // The same again writes nothing; one of nothing but spaces is none; one past 16384 characters, or not text, is refused.
+  await call(request,'PATCH',`cards/${card.id}`,{description:kept});
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:'x'.repeat(16385)})).body).toEqual({error:'descriptionTooLong'});
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:7})).body).toEqual({error:'descriptionInvalid'});
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:'A',name:'B'})).body).toEqual({error:'oneChange'});
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:' \n\t '})).body.description).toBe('');
+  expect((await call(request,'PATCH',`cards/${card.id}`,{description:kept})).body.description).toBe(kept);
+  // An image is a PNG, JPEG, GIF or WebP read from its bytes, whatever it is called; a script dressed as one, an empty
+  // file or one past 10 MiB is refused.
+  const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  expect(await upload(request,card.id,'x.png',svg)).toEqual({status:415,body:{error:'imageOnly'}});
+  expect(await upload(request,card.id,'empty.png',Buffer.alloc(0))).toEqual({status:400,body:{error:'fileEmpty'}});
+  expect(await upload(request,card.id,'big.png',Buffer.concat([pixel,Buffer.alloc(10*1024*1024)]))).toEqual({status:413,body:{error:'fileTooLarge'}});
+  const gif=await upload(request,card.id,'C:\\photos\\wave\n.gif',Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;','latin1'),'application/octet-stream');
+  expect(gif).toMatchObject({status:201,body:{name:'wave.gif',type:'image/gif'}});
+  // Each is an activity entry with before and after, by the person who made it.
+  const entries=(await activity(request,board)).filter(entry=>entry.id>since).reverse();
+  expect(entries.map(entry=>[entry.kind,entry.before,entry.after])).toEqual([
+   ['card.file_added',null,{file:image.body.id,name:'cover.png',type:'image/png',size:pixel.length}],
+   ['card.described',{description:''},{description:kept}],
+   ['card.described',{description:kept},{description:''}],
+   ['card.described',{description:''},{description:kept}],
+   ['card.file_added',null,{file:gif.body.id,name:'wave.gif',type:'image/gif',size:14}],
+  ]);
+  for(const entry of entries) expect([entry.person.id,entry.card]).toEqual([reviewer,card.id]);
+  // A list copied takes each card's description, its images copied as the new card's own files and named so in it.
+  const copied=(await call(request,'POST',`lists/${list}/copy`,{name:'Ideas again'})).body;
+  const copy=/!\[cover\.png\]\((files\/[0-9a-f-]{36})\)/.exec(copied.cards[0].description)![1];
+  expect(copy).not.toBe(image.body.address);
+  expect(copied.cards[0].description).toBe(kept.replace(image.body.address,copy));
+  expect(Buffer.from(await (await request.get(`${addon}/${copy}`)).body()).equals(pixel)).toBe(true);
+  // A Viewer reads the description and its images, and changes neither.
+  read=(await call(viewer.page.request,'GET',`boards/${board}`)).body;
+  expect(read.lists[0].cards[0].description).toBe(kept);
+  expect((await viewer.page.request.get(`${addon}/${image.body.address}`)).status()).toBe(200);
+  expect(await call(viewer.page.request,'PATCH',`cards/${card.id}`,{description:'Mine'})).toEqual({status:403,body:{error:'readOnly'}});
+  expect(await upload(viewer.page.request,card.id,'mine.png',pixel)).toEqual({status:403,body:{error:'readOnly'}});
+  // A private board's images are the missing page to a Member of the Company who is not on it, and to another Company.
+  await call(request,'PATCH',`boards/${board}`,{visibility:'private'});
+  expect((await viewer.page.request.get(`${addon}/${image.body.address}`)).status()).toBe(404);
+  query(`insert into public.company_addons(company_id,addon,turned_on) values ('10000000-0000-0000-0000-000000000003','plan-board',true)
+   on conflict (company_id,addon) do update set turned_on=true`);
+  expect((await other.page.request.get(`/c/aleem/plan/addon/${image.body.address}`)).status()).toBe(404);
+  expect((await upload(other.page.request,card.id,'theirs.png',pixel,'image/png','/c/aleem/plan/addon')).status).toBe(404);
+  // A public board's images are read by anyone with its address, signed in or not, as the board is.
+  await call(request,'PATCH',`boards/${board}`,{visibility:'public'});
+  const signedOut=await browser.newContext();
+  try {
+   const outside=await signedOut.request.get(`${addon}/${image.body.address}`);
+   expect(outside.status()).toBe(200);
+   expect(Buffer.from(await outside.body()).equals(pixel)).toBe(true);
+   expect((await signedOut.request.get(`${addon}/files/0b0a0000-0000-4000-8000-00000000dead`)).status()).toBe(404);
+  } finally { await signedOut.close(); }
+ } finally { await Promise.all([context.close(),viewer.context.close(),other.context.close()]); }
+});
+
 // ---------- in the browser ----------
 const inside=(page:Page)=>page.frameLocator('iframe');
 /** A drag with the mouse from the middle of one element to a point, in steps, as a person drags. */
@@ -612,6 +704,193 @@ for(const [language,t] of [['en',en],['ar',ar]] as const) {
   }
  });
 }
+
+for(const [language,t] of [['en',en],['ar',ar]] as const) {
+ test(`a Member writes a Plan card's description with slash commands, a mention, an emoji and images, kept as Markdown, in ${language==='en'?'English':'Arabic'} (#1373)`,async({browser})=>{
+  query(`update public.people set language='${language}' where id='${reviewer}'`);
+  const {context,page}=await signedIn(browser,'reviewer@example.com');
+  const request=page.request;
+  const manager='20000000-0000-0000-0000-000000000002';
+  try {
+   const board=(await call(request,'POST','boards',{name:`Described ${language}`})).body.id;
+   const ideas=(await call(request,'POST',`boards/${board}/lists`,{name:'Ideas'})).body.id;
+   const brief=(await call(request,'POST',`lists/${ideas}/cards`,{name:'Brief'})).body.id;
+   const plain=(await call(request,'POST',`lists/${ideas}/cards`,{name:'Plain'})).body.id;
+   await page.goto(`${frame}/c/${brief}`);
+   const inner=inside(page);
+   await expect(inner.locator('html')).toHaveAttribute('dir',language==='ar'?'rtl':'ltr');
+   const open=inner.getByRole('dialog',{name:'Brief'});
+   // No description yet, and no badge on the card front.
+   await expect(inner.locator(`#canvas [data-card="${brief}"] .badge-description`)).toHaveCount(0);
+   await open.getByRole('button',{name:t.addDescription}).click();
+   const text=open.getByRole('textbox',{name:t.description});
+   await expect(text).toBeFocused();
+   const options=open.getByRole('listbox');
+   // `/` lists the commands: a heading, then a bulleted list.
+   await page.keyboard.type('/');
+   await expect(options.getByRole('option')).toHaveCount(12);
+   await page.screenshot({path:test.info().outputPath(`plan-board-description-commands-${language}.png`)});
+   await options.getByRole('option',{name:t.commandHeading1}).click();
+   await page.keyboard.type('Plan');
+   await page.keyboard.press('Enter');
+   await page.keyboard.type('/');
+   await options.getByRole('option',{name:t.commandBulleted}).click();
+   await page.keyboard.type('First');
+   await page.keyboard.press('Enter');
+   await page.keyboard.press('Enter');
+   // `@` lists the board's people; `:` and two letters the emoji.
+   await page.keyboard.type('Ask @مد');
+   await options.getByRole('option',{name:'مدير'}).click();
+   await page.keyboard.type(':ta');
+   await options.getByRole('option',{name:':tada:'}).click();
+   await expect(options).toBeHidden();
+   await page.keyboard.press('Enter');
+   await page.keyboard.press('Enter');
+   // An image chosen from the toolbar, then one pasted: each is saved as the card's file and written where it was put.
+   const chooser=page.waitForEvent('filechooser');
+   await open.getByRole('button',{name:t.commandImage}).click();
+   await (await chooser).setFiles({name:'cover.png',mimeType:'image/png',buffer:pixel});
+   await expect(text).toHaveValue(/!\[cover\.png\]\(files\/[0-9a-f-]{36}\)$/);
+   await page.keyboard.press('Enter');
+   await text.evaluate((area,bytes)=>{
+    const file=new File([new Uint8Array(bytes)],'pasted.png',{type:'image/png'});
+    const clipboard=new DataTransfer();
+    clipboard.items.add(file);
+    area.dispatchEvent(new ClipboardEvent('paste',{clipboardData:clipboard,bubbles:true,cancelable:true}));
+   },[...pixel]);
+   await expect(text).toHaveValue(/!\[pasted\.png\]\(files\/[0-9a-f-]{36}\)$/);
+   // Ctrl+Enter saves it as the Markdown written.
+   await page.keyboard.press('Control+Enter');
+   await expect(text).toHaveCount(0);
+   const saved=async()=>(await call(request,'GET',`boards/${board}`)).body.lists[0].cards[0].description as string;
+   await expect.poll(saved).toMatch(new RegExp(`^# Plan\\n- First\\n\\nAsk \\[@مدير\\]\\(mention:${manager}\\) 🎉\\n\\n!\\[cover\\.png\\]\\(files/[0-9a-f-]{36}\\)\\n!\\[pasted\\.png\\]\\(files/[0-9a-f-]{36}\\)$`));
+   const description=await saved();
+   // It reads as what was written: a heading, a list, a mention, the emoji and both images, shown from the card's files.
+   const shown=open.locator('.markdown');
+   await expect(shown.getByRole('heading',{name:'Plan'})).toHaveAttribute('aria-level','4');
+   await expect(shown.getByRole('listitem')).toHaveText('First');
+   await expect(shown.locator('.mention')).toHaveText('@مدير');
+   await expect(shown).toContainText('🎉');
+   for(const name of ['cover.png','pasted.png']) await expect.poll(()=>shown.getByRole('img',{name}).evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBe(1);
+   // The card front shows the description's badge; a card with none shows none.
+   await expect(inner.locator(`#canvas [data-card="${brief}"] .badge-description`)).toHaveAttribute('aria-label',t.hasDescription);
+   await expect(inner.locator(`#canvas [data-card="${plain}"] .badge-description`)).toHaveCount(0);
+   await expect(inner.locator(`#canvas [data-card="${brief}"]`)).toHaveText('Brief');
+   await page.screenshot({path:test.info().outputPath(`plan-board-description-${language}.png`)});
+   // Escape leaves the description as it was, and the card stays open.
+   await open.getByRole('button',{name:t.edit,exact:true}).click();
+   await expect(text).toHaveValue(description);
+   await page.keyboard.type(' dropped');
+   await page.keyboard.press('Escape');
+   await expect(text).toHaveCount(0);
+   await expect(open).toBeVisible();
+   expect(await saved()).toBe(description);
+   // What is being written is kept when the card closes, and is there when it opens again.
+   await open.getByRole('button',{name:t.edit,exact:true}).click();
+   await page.keyboard.press('Control+End');
+   await page.keyboard.type('\nMore to come');
+   await open.getByRole('button',{name:t.closeCard}).click();
+   await inner.locator(`#canvas [data-card="${brief}"]`).click();
+   await expect(open.getByText(t.draftKept)).toBeVisible();
+   await expect(text).toHaveValue(`${description}\nMore to come`);
+   await open.getByRole('button',{name:t.save}).click();
+   await expect.poll(saved).toBe(`${description}\nMore to come`);
+   // Each save is one entry of the board's activity, with the description before and after.
+   const entries=(await activity(request,board)).filter(entry=>entry.kind==='card.described');
+   expect(entries.map(entry=>[entry.before,entry.after])).toEqual([[{description},{description:`${description}\nMore to come`}],[{description:''},{description}]]);
+   // After a reload it reads the same, and the Company's Viewer reads it with nothing to change.
+   await page.reload();
+   await expect(inside(page).getByRole('dialog',{name:'Brief'}).locator('.markdown').getByRole('heading',{name:'Plan'})).toBeVisible();
+   const viewer=await signedIn(browser,'viewer@example.com',`${frame}/c/${brief}`);
+   try {
+    const seen=inside(viewer.page).getByRole('dialog',{name:'Brief'});
+    await expect(seen.locator('.markdown .mention')).toHaveText('@مدير');
+    await expect(seen.getByRole('button',{name:t.edit,exact:true})).toHaveCount(0);
+    await seen.locator('.markdown p').first().click();
+    await expect(seen.getByRole('textbox')).toHaveCount(0);
+   } finally { await viewer.context.close(); }
+  } finally {
+   query(`update public.people set language='en' where id='${reviewer}'`);
+   await context.close();
+  }
+ });
+}
+
+test('an image still on its way when a Plan card closes lands in the description kept for it, and the card waits for it before saving; a save that fails keeps the draft; a mention of someone not on the board reads as the Markdown it is (#1373)',async({browser})=>{
+ const {context,page}=await signedIn(browser,'reviewer@example.com');
+ const request=page.request;
+ try {
+  const board=(await call(request,'POST','boards',{name:'Described late'})).body.id as string;
+  const ideas=(await call(request,'POST',`boards/${board}/lists`,{name:'Ideas'})).body.id as string;
+  const card=(await call(request,'POST',`lists/${ideas}/cards`,{name:'Brief'})).body.id as string;
+  let release=()=>{};
+  const held=new Promise<void>(resolve=>{ release=resolve; });
+  await context.route('**/plan/addon/api/cards/*/files?*',async route=>{ await held; await route.continue(); });
+  await page.goto(`${frame}/c/${card}`);
+  const inner=inside(page);
+  const open=inner.getByRole('dialog',{name:'Brief'});
+  await open.getByRole('button',{name:en.addDescription}).click();
+  const text=open.getByRole('textbox',{name:en.description});
+  await page.keyboard.type('Cover:\n');
+  const chooser=page.waitForEvent('filechooser');
+  await open.getByRole('button',{name:en.commandImage}).click();
+  await (await chooser).setFiles({name:'cover.png',mimeType:'image/png',buffer:pixel});
+  await expect(text).toHaveValue(/\]\(uploading-\d+\)$/);
+  // Closed and opened again while the image is on its way: the draft is kept, and it cannot be saved yet.
+  await open.getByRole('button',{name:en.closeCard}).click();
+  await inner.locator(`#canvas [data-card="${card}"]`).click();
+  await expect(open.getByText(en.draftKept)).toBeVisible();
+  await expect(open.getByRole('button',{name:en.save})).toBeDisabled();
+  // Once it is saved, its address takes the place of the line that held it, and the description saves as that.
+  release();
+  await expect(text).toHaveValue(/^Cover:\n!\[cover\.png\]\(files\/[0-9a-f-]{36}\)$/);
+  await open.getByRole('button',{name:en.save}).click();
+  await expect.poll(async()=>(await call(request,'GET',`boards/${board}`)).body.lists[0].cards[0].description).toMatch(/^Cover:\n!\[cover\.png\]\(files\/[0-9a-f-]{36}\)$/);
+  // Closed with the image on its way, it lands in the draft kept while the card is closed.
+  let releaseAgain=()=>{};
+  const heldAgain=new Promise<void>(resolve=>{ releaseAgain=resolve; });
+  await context.unroute('**/plan/addon/api/cards/*/files?*');
+  let arrived=0;
+  await context.route('**/plan/addon/api/cards/*/files?*',async route=>{ await heldAgain; await route.continue(); arrived++; });
+  await open.getByRole('button',{name:en.edit,exact:true}).click();
+  await page.keyboard.press('Control+End');
+  await page.keyboard.type('\n');
+  const second=page.waitForEvent('filechooser');
+  await open.getByRole('button',{name:en.commandImage}).click();
+  await (await second).setFiles({name:'back.png',mimeType:'image/png',buffer:pixel});
+  await open.getByRole('button',{name:en.closeCard}).click();
+  releaseAgain();
+  await expect.poll(()=>arrived).toBe(1);
+  await inner.locator(`#canvas [data-card="${card}"]`).click();
+  await expect(text).toHaveValue(/\n!\[back\.png\]\(files\/[0-9a-f-]{36}\)$/);
+  await expect(open.getByRole('button',{name:en.save})).toBeEnabled();
+  await page.keyboard.press('Escape');
+  // A mention is one of the board's people; one who is not reads as what was written.
+  const ghost='20000000-0000-0000-0000-0000000000ff';
+  expect((await call(request,'PATCH',`cards/${card}`,{description:`Ask [@Ghost](mention:${ghost})`})).status).toBe(200);
+  await page.goto(`${frame}/c/${card}`);
+  const shown=inside(page).getByRole('dialog',{name:'Brief'}).locator('.markdown');
+  await expect(shown).toHaveText(`Ask [@Ghost](mention:${ghost})`);
+  await expect(shown.locator('.mention')).toHaveCount(0);
+  // A save that fails keeps what was written as the card's draft, to save again.
+  const reopened=inside(page).getByRole('dialog',{name:'Brief'});
+  await context.route(`**/plan/addon/api/cards/${card}`,async route=>{
+   if(route.request().method()==='PATCH') await route.fulfill({status:500,contentType:'application/json',body:'{"error":"unavailable"}'}); else await route.continue();
+  });
+  await reopened.getByRole('button',{name:en.edit,exact:true}).click();
+  await page.keyboard.type(' soon');
+  await reopened.getByRole('button',{name:en.save}).click();
+  const again=reopened.getByRole('textbox',{name:en.description});
+  await expect(again).toHaveValue(`Ask [@Ghost](mention:${ghost}) soon`);
+  await expect(reopened.getByText(en.draftKept)).toBeVisible();
+  await context.unroute(`**/plan/addon/api/cards/${card}`);
+  await reopened.getByRole('button',{name:en.save}).click();
+  await expect.poll(async()=>(await call(request,'GET',`boards/${board}`)).body.lists[0].cards[0].description).toBe(`Ask [@Ghost](mention:${ghost}) soon`);
+ } finally {
+  await context.unroute('**/plan/addon/api/cards/*/files?*');
+  await context.close();
+ }
+});
 
 test('through the gate, a Plan card keeps its members, labels and dates when its list is copied or moved to another board, a label taking the one of its name and colour there (#1372, #1380)',async({browser})=>{
  const {context,page}=await signedIn(browser,'reviewer@example.com');

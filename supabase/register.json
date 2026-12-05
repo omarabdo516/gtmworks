@@ -538,7 +538,7 @@
      "why": "The lists of a Plan board, named and ordered by the people who use it, and whether one is archived (#1368)."
     },
     "cards": {
-     "why": "The Plan cards of a list: their name and their place in it, made and moved by people (#1368)."
+     "why": "The Plan cards of a list: their name and their place in it, made and moved by people (#1368), and the description people write in Markdown (#1373)."
     },
     "list_watchers": {
      "why": "Who watches a list of a Plan board, each person their own (#1380), for the notifications they are sent about it."
@@ -560,6 +560,9 @@
     },
     "person_settings": {
      "why": "A person's own choices on the Plan board: colour-blind mode (#1372)."
+    },
+    "files": {
+     "why": "The images people put on a Plan card from its description's editor (#1373), pasted, dropped or chosen, which the description names by address; the card's attachments (#1375) are its files too."
     },
     "companies": {
      "why": "The Companies that have Plan boards, by id alone, so the Add-on's reminder loop visits each in a transaction that names it (#1372)."

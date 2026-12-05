@@ -210,6 +210,48 @@ button.wide { width: 100%; background: var(--pb-btn2); }
 .colour-blind .pattern-lime { background-image: repeating-linear-gradient(30deg, color-mix(in srgb, var(--ink) 35%, transparent) 0 1px, transparent 1px 4px); }
 .colour-blind .pattern-pink { background-image: radial-gradient(circle at 50% 50%, transparent 2px, color-mix(in srgb, var(--ink) 35%, transparent) 2.5px 3px, transparent 3.5px); background-size: 9px 9px; }
 .colour-blind .pattern-black { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 40%, transparent) 0 4px, transparent 4px 10px); }
+/* A card's description (#1373): drawn from its Markdown, written in its editor. A card front marks a card that has one. */
+.card .card-name { display: block; }
+.card .badges { display: flex; gap: var(--pb-space-xs); margin-block-start: var(--pb-space-xs); color: var(--pb-text-2); }
+.badge-description { display: inline-block; width: 14px; height: 12px; background: linear-gradient(currentColor 0 0) 0 1px / 100% 2px no-repeat, linear-gradient(currentColor 0 0) 0 5px / 100% 2px no-repeat, linear-gradient(currentColor 0 0) 0 9px / 65% 2px no-repeat; }
+[dir="rtl"] .badge-description { transform: scaleX(-1); }
+.card-description { margin-block-start: var(--pb-space-lg); }
+.description-head { display: flex; align-items: center; justify-content: space-between; gap: var(--pb-space-sm); margin-block-end: var(--pb-space-xs); }
+.description-head h3 { margin: 0; font-size: var(--pb-fs-xs); font-weight: var(--pb-fw-semibold); color: var(--pb-text-2); }
+.description-head button, .add-description { background: var(--pb-btn2); }
+.add-description { display: block; width: 100%; min-height: 56px; text-align: start; color: var(--pb-text-2); }
+.markdown { overflow-wrap: anywhere; cursor: text; }
+.markdown > :first-child { margin-block-start: 0; }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote, .markdown pre { margin: 0 0 var(--pb-space-sm); }
+.markdown .heading { font-weight: var(--pb-fw-semibold); margin-block: var(--pb-space-md) var(--pb-space-xs); }
+.markdown .h1 { font-size: var(--pb-fs-xl); }
+.markdown .h2 { font-size: calc(var(--pb-fs-msg) + 3px); }
+.markdown .h3, .markdown .h4, .markdown .h5, .markdown .h6 { font-size: var(--pb-fs-msg); }
+.markdown ul, .markdown ol { padding-inline-start: var(--pb-space-lg); }
+.markdown blockquote { padding-inline-start: var(--pb-space-md); border-inline-start: 3px solid var(--pb-border-1); color: var(--pb-text-2); }
+.markdown code { padding: 1px 4px; border-radius: var(--pb-radius-sm); background: var(--pb-btn2); font: 0.9em ui-monospace, monospace; }
+.markdown pre { padding: var(--pb-space-sm) var(--pb-space-md); border-radius: var(--pb-radius-md); background: var(--pb-column); overflow-x: auto; text-align: left; }
+.markdown pre code { padding: 0; background: none; }
+.markdown hr { border: 0; border-block-start: 1px solid var(--pb-hairline); margin-block: var(--pb-space-md); }
+.markdown a { color: var(--pb-focus); }
+.markdown img { display: block; max-width: 100%; max-height: 480px; border-radius: var(--pb-radius-md); }
+.mention { padding: 0 4px; border-radius: var(--pb-radius-full); background: var(--pb-btn2); font-weight: var(--pb-fw-semibold); white-space: nowrap; }
+.description-editor { display: grid; gap: var(--pb-space-sm); }
+.description-editor .toolbar { display: flex; flex-wrap: wrap; gap: 2px; }
+.description-editor .toolbar button { min-width: 32px; min-height: 32px; padding: 0 var(--pb-space-xs); border: 0; background: none; font-weight: var(--pb-fw-semibold); color: var(--pb-text-2); }
+.description-editor .toolbar button:hover { background: var(--pb-hover); color: var(--pb-text-1); }
+.suggest-at { position: relative; }
+.description-input { display: block; width: 100%; min-height: 160px; resize: vertical; font: inherit; color: inherit; background: var(--pb-pane); border: 1px solid var(--pb-border-1); border-radius: var(--pb-radius-md); padding: var(--pb-space-sm); }
+.suggestions { position: absolute; inset-inline-start: 0; inset-block-start: 100%; z-index: 2; width: min(300px, 100%); max-height: 280px; overflow-y: auto; list-style: none; margin: 4px 0 0; padding: 4px; border-radius: var(--pb-radius-lg); background: var(--pb-surface); box-shadow: var(--pb-shadow); }
+.suggestions[hidden] { display: none; }
+.suggestions li { display: flex; align-items: center; gap: var(--pb-space-sm); padding: 6px var(--pb-space-sm); border-radius: var(--pb-radius-sm); cursor: pointer; }
+.suggestions li:hover, .suggestions li[aria-selected="true"] { background: var(--pb-active); }
+.suggestions .face { width: 24px; height: 24px; }
+.suggestions .emoji { font-size: var(--pb-fs-msg); }
+.description-editor .hint { margin: 0; }
+.description-editor .row { display: flex; gap: var(--pb-space-sm); }
+.description-editor .toolbar button:nth-child(2) { font-style: italic; }
+.description-editor .primary:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 640px) { .card-backdrop { padding: 0; } .card-window { min-height: 100%; border-radius: 0; } .popover { inset-inline: var(--pb-space-md); width: auto; } }
 /* Who is on the board and who sees it (#1370): the visibility menu and the Share dialog beside the board's name. */
 /* The menu opens over the Share dialog, so its choices can be picked while the dialog is open where the two overlap. */

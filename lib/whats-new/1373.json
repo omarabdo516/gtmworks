@@ -1,0 +1,6 @@
+{
+ "issue": 1373,
+ "date": "2026-12-05",
+ "en": { "title": "Write a Plan card's description", "body": "A Plan card has a description you write in its editor and keep as Markdown: type / for headings, lists, quotes, code and more, @ to mention someone on the board, or : for emoji, and paste, drop or choose images. A card with a description shows it on its front." },
+ "ar": { "title": "اكتب وصف لأي شغلانة على بورد الخطة", "body": "أي شغلانة على بورد الخطة ليها وصف بتكتبه في المحرر بتاعها وبيتحفظ Markdown: اكتب / للعناوين والقوايم والاقتباس والكود وغيرهم، و@ عشان تمنشن حد على البورد، و: للإيموجي، والزق صورة أو اسحبها أو اختارها. والشغلانة اللي عليها وصف بيبان ده عليها من برّه." }
+}
