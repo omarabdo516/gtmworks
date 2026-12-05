@@ -58,7 +58,7 @@
   /** The position between two neighbours' positions (either may be missing). */
   const between = (before, after) => before !== undefined && after !== undefined ? (before + after) / 2
     : before !== undefined ? before + step : after !== undefined ? after / 2 : origin;
-  const failedWith = error => t(error?.reason === 'nameTooLong' ? 'nameTooLong' : error?.reason === 'nameMissing' ? 'nameMissing' : 'saveFailed');
+  const failedWith = error => t(['nameTooLong', 'nameMissing', 'commentTooLong', 'commentRefused', 'mentionInvalid', 'notYourComment'].includes(error?.reason) ? error.reason : 'saveFailed');
 
   // ---------- one board ----------
   const boardPage = document.getElementById('board');
@@ -111,6 +111,7 @@
         draw();
         if (startCard) { openCard(startCard, { push: false }); startCard = undefined; }
         else if (opened && !cardOf(opened)) closeCard(false);
+        else if (opened) readHistory();
       }, error => {
         // A board deleted, or no longer the person's to see, is not read again.
         if (error.status === 404 || error.status === 403) {
@@ -196,6 +197,8 @@
     function drain() {
       if (!board || loading || behind || busy()) return;
       let changed = false;
+      // A change of the open card, anyone's, is in its history: read again once the changes waiting are taken (#1376).
+      if (opened && inbox.some(message => message.entry?.card === opened)) queueMicrotask(readHistory);
       while (inbox.length) {
         const message = inbox.shift();
         if (!(message.id > lastChange)) continue;
@@ -262,7 +265,7 @@
           // A copy of a card (#1380) has its dates, members and labels (#1372).
           const source = after.copiedFrom ? cardOf(after.copiedFrom)?.card : null;
           if (after.copiedFrom && !source) return false;
-          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null,
+          if (!cardOf(entry.card)) list.cards.push({ start: null, due: null, complete: false, repeat: null, reminder: null, watching: false,
             ...(source && { start: source.start, due: source.due, complete: source.complete, repeat: source.repeat, reminder: source.reminder }),
             members: [...(source?.members ?? [])], labels: [...(source?.labels ?? [])], id: entry.card, list: list.id, name: after.name, position: after.position });
           break;
@@ -312,9 +315,30 @@
         // changes; the visibility shown and an open Share dialog follow.
         case 'board.visibility': if (!savingVisibility) { visibility = after.visibility; drawVisibility(); } break;
         case 'member.added': case 'member.role': case 'member.removed': case 'member.left': case 'member.joined':
-        case 'link.made': case 'link.deleted': case 'join.asked': case 'join.declined':
+        case 'link.made': case 'link.deleted': case 'join.asked': case 'join.declined': {
+          // The board's members are the people a comment mentions (#1376).
+          const person = (entry.after ?? entry.before)?.person;
+          if (['member.added', 'member.joined'].includes(entry.kind) && person && !board.members.includes(person)) board.members.push(person);
+          if (['member.removed', 'member.left'].includes(entry.kind)) board.members = board.members.filter(one => one !== person);
           if (shareOpen) readPeople();
           break;
+        }
+        // A card's comments and their reactions are in its history, read again when one comes (drain); who watches is
+        // each person's own, so only their own pages follow it (#1376).
+        case 'comment.added': case 'comment.edited': case 'comment.deleted': case 'comment.reacted': case 'comment.unreacted': break;
+        case 'card.watched': case 'card.unwatched': {
+          const found = cardOf(entry.card);
+          if (!found) return false;
+          if (entry.person.id === myself) found.card.watching = after.watching;
+          break;
+        }
+        case 'list.watched': case 'list.unwatched': {
+          const list = anyList(entry.list);
+          if (!list) return false;
+          if (entry.person.id === myself) list.watching = after.watching;
+          break;
+        }
+        case 'board.watched': case 'board.unwatched': if (entry.person.id === myself) board.watching = after.watching; break;
         default: return false;
       }
       if (spreadOut) placed(spreadOut);
@@ -359,6 +383,7 @@
       for (const cards of canvas.querySelectorAll('[data-cards]')) cards.scrollTop = kept.get(cards.dataset.cards) ?? 0;
       holdPinned();
       drawArchived();
+      drawBoardWatch();
       redraw();
       if (focus) canvas.querySelector(focus)?.focus();
       if (typing) canvas.querySelector(focus)?.setSelectionRange(typing.selectionStart, typing.selectionEnd, typing.selectionDirection);
@@ -431,9 +456,12 @@
       if (composer?.list === list.id && composer.after === null) cards.append(drawComposer(list));
       for (const card of list.cards) {
         // A card front opens the card at its own address on a press, or Enter once it has focus (#1372).
-        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name), text: card.name,
+        // Its name, and the eye of a card the person watches (#1376).
+        cards.append(el('li', { class: 'card', 'data-card': card.id, dir: 'auto', tabindex: '0', 'aria-label': t('openCard', card.name),
           onclick: () => { if (!dragged) openCard(card.id); },
-          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } }));
+          onkeydown: event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.preventDefault(); openCard(card.id); } } },
+        el('span', { class: 'card-name', text: card.name }),
+        card.watching ? el('span', { class: 'badges' }, el('span', { class: 'mark watching-mark', role: 'img', title: t('watchingCard'), 'aria-label': t('watchingCard'), text: '◉' })) : null));
         if (composer?.list === list.id && composer.after === card.id) cards.append(drawComposer(list));
       }
       item.append(cards);
@@ -827,7 +855,9 @@
     function openCard(id, { push = true, replace = false } = {}) {
       if (!cardOf(id) || id.startsWith('pending-')) return;
       if (!opened) windowKept = document.activeElement;
+      const another = opened !== id;
       opened = id; popover = null; editing = null; search = '';
+      if (another) startHistory(id);
       if (push) address(`c/${id}`, replace);
       drawCard();
       cardWindow.querySelector('.card-window').focus();
@@ -836,6 +866,7 @@
       if (!opened) return;
       const was = opened;
       opened = null; popover = null; editing = null;
+      startHistory(null);
       if (push) address(`b/${boardId}`);
       drawCard();
       const front = canvas.querySelector(`[data-card="${was}"]`);
@@ -926,19 +957,28 @@
         !canChange && colourBlindSwitch());
       const dates = el('section', { class: 'card-field', 'aria-labelledby': 'card-dates' }, el('h3', { id: 'card-dates', text: t('dates') }), drawDates(card));
 
-      const actions = canChange && el('div', { class: 'card-actions', role: 'group', 'aria-label': t('addToCard') },
+      // Watching the card is the person's own, so anyone signed in who reads the board watches it (#1376).
+      const watch = !visiting && el('button', { type: 'button', class: 'watch', 'data-focus': 'watch', 'aria-pressed': String(Boolean(card.watching)),
+        text: card.watching ? `◉ ${t('watchingButton')}` : t('watch'), onclick: () => watchCard(card) });
+      const actions = canChange ? el('div', { class: 'card-actions', role: 'group', 'aria-label': t('addToCard') },
         el('button', { type: 'button', 'data-focus': 'join', text: card.members.includes(myself) ? t('leave') : t('join'), onclick: () => toggleMember(card, myself) }),
         el('button', { type: 'button', 'data-focus': 'members-action', 'aria-haspopup': 'dialog', text: t('members'), onclick: () => openPopover('members') }),
         el('button', { type: 'button', 'data-focus': 'labels-action', 'aria-haspopup': 'dialog', text: t('labels'), onclick: () => openPopover('labels') }),
-        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }));
+        el('button', { type: 'button', 'data-focus': 'dates-action', 'aria-haspopup': 'dialog', text: t('dates'), onclick: () => openPopover('dates') }), watch)
+        : watch && el('div', { class: 'card-actions', role: 'group', 'aria-label': t('cardActions') }, watch);
+      const watchingMark = card.watching ? el('p', { class: 'watching-note' }, el('span', { class: 'mark watching-mark', 'aria-hidden': 'true', text: '◉' }), t('watchingCard')) : null;
 
+      // The card's comments and activity keep what is typed in them while the card is drawn again (drawHistory).
+      const typingIn = historyBox.contains(document.activeElement) ? document.activeElement : null;
+      const typedAt = typingIn && typeof typingIn.selectionStart === 'number' ? [typingIn.selectionStart, typingIn.selectionEnd, typingIn.selectionDirection] : null;
       const box = el('section', { class: 'card-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'card-title', tabindex: '-1', 'data-open-card': card.id,
         onkeydown: event => cardKeys(event, card, list) },
-        head, title, el('div', { class: 'card-fields' }, members, labels, dates), actions, popover && drawPopover(card, list));
+        head, title, watchingMark, el('div', { class: 'card-fields' }, members, labels, dates), actions, popover && drawPopover(card, list), historyBox);
       cardWindow.replaceChildren(box);
       cardWindow.hidden = false;
       boardInert(true);
-      if (hadFocus) (focused && box.querySelector(`[data-focus="${focused}"]`) || box).focus();
+      if (typingIn?.isConnected) { typingIn.focus(); if (typedAt) typingIn.setSelectionRange(...typedAt); }
+      else if (hadFocus) (focused && box.querySelector(`[data-focus="${focused}"]`) || box).focus();
       const searchInput = box.querySelector('.popover input[type="search"]');
       if (searchInput && keptAt) { searchInput.focus(); searchInput.setSelectionRange(...keptAt); }
     }
@@ -971,7 +1011,7 @@
         if (keep && name && name !== card.name) {
           card.name = name;
           const front = canvas.querySelector(`[data-card="${card.id}"]`);
-          if (front) { front.textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
+          if (front) { front.querySelector('.card-name').textContent = name; front.setAttribute('aria-label', t('openCard', name)); }
           // Saved without drawing the card again now: the control the person pressed to leave the title still gets the press.
           saveCard(card, '', 'PATCH', { name }, { draw: false });
         } else text.value = card.name;
@@ -1186,7 +1226,7 @@
       if (event.key === 'Tab') return keepFocusIn(event);
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.key === 'Escape') { event.preventDefault(); if (popover) { popover = null; editing = null; drawCard(); cardWindow.querySelector('.card-window').focus(); } else closeCard(); return; }
-      if (event.target.closest('input, textarea, select, .popover')) return;
+      if (event.target.closest('input, textarea, select, .popover, .card-history')) return;
       if (event.key === ' ' && canChange && event.target === event.currentTarget) { event.preventDefault(); toggleMember(card, myself); return; }
       const step = { ArrowUp: -1, ArrowDown: 1, ArrowLeft: rtl ? 1 : -1, ArrowRight: rtl ? -1 : 1 }[event.key];
       if (!step) return;
@@ -1221,6 +1261,354 @@
       event.preventDefault();
       if (target) canvas.querySelector(`[data-card="${target.id}"]`)?.focus();
     });
+
+    // ---------- a Plan card's comments, its history and watching (#1376) ----------
+    // Under the open card, its history, newest first: its comments, and with Show details its other activity between
+    // them. Who may comment (the board's Members and Admins) writes in a box with a formatting bar, Markdown kept as it is
+    // typed (markdown.js draws it), and typing @ offers the board's members to mention. A comment is edited and deleted by
+    // its author, reacted to with emoji, replied to (the box opens mentioning its author) and linked to: its time is its
+    // address, c/<card>#comment-<id>, which opens the card at it. The history is read when the card opens and again when
+    // a change of the card comes on the board's socket. Watching the card, a list (its menu) or the board is the person's
+    // own; an eye marks what they watch.
+    const reactionSet = JSON.parse(document.getElementById('reactions')?.textContent || '[]');
+    const markdown = globalThis.planBoardMarkdown;
+    /** The open card's history as last read, and what its comments' controls hold. */
+    let cardHistory = null, historyFailed = false, historyTurn = 0, details = false;
+    let editingComment = null, deletingComment = null, reactingTo = null, scrollToComment = false;
+    let composerEditor = null, editEditor = null;
+    const historyBox = el('section', { class: 'card-history', 'aria-labelledby': 'card-activity' });
+    /** Whether a pointer is pressed now (a comment box folds once it is let go). */
+    let pressing = false;
+    addEventListener('pointerdown', () => { pressing = true; }, true);
+    addEventListener('pointerup', () => { pressing = false; }, true);
+    addEventListener('pointercancel', () => { pressing = false; }, true);
+    const commentAddress = id => `c/${opened}#comment-${id}`;
+    const linkedComment = () => /^#comment-([0-9a-f-]{36})$/i.exec(location.hash)?.[1].toLowerCase() ?? null;
+    const mayComment = () => Boolean(board?.you?.mayComment);
+    const nameOf = person => person?.name ?? t('someone');
+
+    /** The history of a card just opened (or none, the card closed): read, with a box to comment in when the person may. */
+    function startHistory(id) {
+      historyTurn++;
+      cardHistory = null; historyFailed = false; editingComment = null; deletingComment = null; reactingTo = null; editEditor = null;
+      composerEditor = id && mayComment() ? commentEditor({ label: t('writeComment'), save: text => postComment(text) }) : null;
+      scrollToComment = Boolean(linkedComment());
+      if (id) readHistory(); else historyBox.replaceChildren();
+    }
+    function readHistory() {
+      const id = opened;
+      if (!id || visiting) { drawHistory(); return; }
+      const turn = ++historyTurn;
+      api('GET', `cards/${id}/history`).then(read => {
+        if (turn !== historyTurn || opened !== id) return;
+        cardHistory = read; historyFailed = false;
+        drawHistory();
+      }, () => { if (turn !== historyTurn) return; historyFailed = true; drawHistory(); });
+    }
+
+    /** What an entry of the card's activity says, after its author's name. */
+    function describe(entry) {
+      const before = entry.before ?? {}, after = entry.after ?? {};
+      const listName = id => { const list = board.lists.find(one => one.id === id) ?? board.archivedLists.find(one => one.id === id); return list ? list.name : t('aList'); };
+      const labelOf = said => said.name || colourWords(said.colour);
+      switch (entry.kind) {
+        case 'card.created': return t(after.copiedFrom ? 'historyCopied' : 'historyCreated', listName(after.list));
+        case 'card.moved': return before.list === after.list ? t('historyMovedInList', listName(after.list)) : t('historyMoved', listName(before.list), listName(after.list));
+        case 'card.renamed': return t('historyRenamed', before.name ?? '');
+        case 'card.archived': return t('historyArchived');
+        case 'card.member_added': return after.person === entry.person.id ? t('historyJoined') : t('historyMemberAdded', personOf(after.person).name);
+        case 'card.member_removed': return before.person === entry.person.id ? t('historyLeft') : t('historyMemberRemoved', personOf(before.person).name);
+        case 'card.label_added': return t('historyLabelAdded', labelOf(after));
+        case 'card.label_removed': return t('historyLabelRemoved', labelOf(before));
+        case 'card.start_changed': return after.start ? t('historyStartSet', day(after.start)) : t('historyStartRemoved');
+        case 'card.due_changed': return after.due ? t('historyDueSet', when(after.due)) : t('historyDueRemoved');
+        case 'card.completed': return t(after.complete ? 'historyComplete' : 'historyIncomplete');
+        case 'card.repeat_changed': return after.repeat ? t('historyRepeatSet', repeatWords[after.repeat]) : t('historyRepeatRemoved');
+        case 'card.reminder_changed': return after.reminder !== undefined && after.reminder !== null ? t('historyReminderSet', reminderWords[after.reminder]) : t('historyReminderRemoved');
+        case 'card.repeated': return t('historyRepeated', when(after.due));
+        default: return t('historyChanged');
+      }
+    }
+
+    /** The card's history drawn in its box, which stays the same element while the card is drawn again. */
+    function drawHistory() {
+      if (!opened) return;
+      // A visitor to a public board reads its cards, not their comments (#1644).
+      if (visiting) { historyBox.replaceChildren(); return; }
+      const focusedIn = historyBox.contains(document.activeElement) ? document.activeElement : null;
+      const focusKey = focusedIn?.dataset.focus ?? null;
+      const keptAt = focusedIn && typeof focusedIn.selectionStart === 'number' ? [focusedIn.selectionStart, focusedIn.selectionEnd, focusedIn.selectionDirection] : null;
+      const head = el('div', { class: 'history-head' }, el('h3', { id: 'card-activity', text: t('activity') }),
+        el('button', { type: 'button', class: 'details', 'data-focus': 'details', 'aria-pressed': String(details), text: t(details ? 'hideDetails' : 'showDetails'),
+          onclick: () => { details = !details; drawHistory(); } }));
+      const items = el('ol', { class: 'history-items', 'aria-label': t('activity') });
+      if (historyFailed) items.append(el('li', { class: 'empty', text: t('loadFailed') }));
+      else if (!cardHistory && !visiting) items.append(el('li', { class: 'empty', text: '…' }));
+      else if (cardHistory) {
+        const shown = [...cardHistory.comments.map(comment => ({ at: comment.madeAt, comment })), ...(details ? cardHistory.activity.map(entry => ({ at: entry.at, entry })) : [])]
+          .sort((one, other) => other.at.localeCompare(one.at));
+        for (const one of shown) items.append(one.comment ? drawComment(one.comment) : drawEntry(one.entry));
+        if (!shown.length) items.append(el('li', { class: 'empty', text: t(details ? 'noActivity' : 'noComments') }));
+      }
+      historyBox.replaceChildren(head, composerEditor?.element ?? (visiting ? null : el('p', { class: 'note', text: t('commentsClosed') })), items);
+      // Focus stays where it was: in the same box being typed in, or on the control drawn in the place of the one pressed.
+      if (focusedIn?.isConnected) { focusedIn.focus(); if (keptAt) focusedIn.setSelectionRange(...keptAt); }
+      else if (focusedIn) (focusKey && historyBox.querySelector(`[data-focus="${focusKey}"]`) || historyBox.querySelector('.details'))?.focus();
+      // A comment's address opens the card at that comment.
+      const linked = linkedComment();
+      if (cardHistory && linked && scrollToComment) {
+        scrollToComment = false;
+        const item = historyBox.querySelector(`[data-comment="${linked}"]`);
+        if (item) item.scrollIntoView({ block: 'center' }); else say(t('linkedCommentGone'));
+      }
+    }
+    addEventListener('hashchange', () => { scrollToComment = true; drawHistory(); dispatchEvent(new Event('planboard:address')); });
+
+    function face(person) { return el('span', { class: 'face', 'aria-hidden': 'true', title: nameOf(person) }, initials(nameOf(person))); }
+    function drawEntry(entry) {
+      return el('li', { class: 'history-item entry' }, face(entry.person),
+        el('p', {}, el('bdi', { class: 'who', text: nameOf(entry.person) }), ' ', describe(entry), ' ', el('time', { class: 'muted', datetime: entry.at, text: when(entry.at) })));
+    }
+    /** One comment: its author and time (its address), its text, its reactions, and what the person may do with it. */
+    function drawComment(comment) {
+      const mine = comment.person.id === myself;
+      const id = comment.id;
+      const meta = el('p', { class: 'meta' }, el('bdi', { class: 'who', text: nameOf(comment.person) }), ' ',
+        el('a', { class: 'time', href: commentAddress(id), 'data-focus': `time-${id}`, title: t('commentLink') }, el('time', { datetime: comment.madeAt, text: when(comment.madeAt) })),
+        comment.editedAt ? el('span', { class: 'muted', text: ` (${t('edited')})` }) : null);
+      const parts = [meta];
+      if (editingComment === id && editEditor) parts.push(editEditor.element);
+      else parts.push(el('div', { class: 'comment-text', dir: 'auto' }, drawMarkdown(comment.body, comment.mentions)));
+      // Its reactions: each emoji with how many, pressed when the person's own; and the picker of the set.
+      const reactions = el('div', { class: 'reactions' }, comment.reactions.map(reaction => {
+        const own = reaction.people.some(person => person.id === myself);
+        const who = reaction.people.map(nameOf).join(', ');
+        return el('button', { type: 'button', class: 'reaction', 'data-focus': `reaction-${id}-${reaction.emoji}`, 'aria-pressed': String(own), disabled: !mayComment(), title: who,
+          'aria-label': t('reactionLabel', reaction.emoji, String(reaction.people.length), who), onclick: () => react(comment, reaction.emoji, !own) }, `${reaction.emoji} ${reaction.people.length}`);
+      }), mayComment() ? el('button', { type: 'button', class: 'reaction add', 'data-focus': `react-${id}`, 'aria-expanded': String(reactingTo === id), 'aria-label': t('addReaction'), title: t('addReaction'), text: '☺+',
+        onclick: () => { reactingTo = reactingTo === id ? null : id; drawHistory(); historyBox.querySelector(reactingTo ? `[data-comment="${id}"] .picker button` : `[data-focus="react-${id}"]`)?.focus(); } }) : null);
+      parts.push(reactions);
+      if (reactingTo === id) parts.push(el('div', { class: 'picker', role: 'group', 'aria-label': t('addReaction'),
+        onkeydown: event => { if (event.key === 'Escape') { event.preventDefault(); reactingTo = null; drawHistory(); historyBox.querySelector(`[data-focus="react-${id}"]`)?.focus(); } } },
+      reactionSet.map(emoji => el('button', { type: 'button', 'data-focus': `pick-${id}-${emoji}`, 'aria-label': emoji, text: emoji, onclick: () => {
+        reactingTo = null;
+        const own = comment.reactions.some(reaction => reaction.emoji === emoji && reaction.people.some(person => person.id === myself));
+        react(comment, emoji, !own);
+        historyBox.querySelector(`[data-focus="react-${id}"]`)?.focus();
+      } }))));
+      if (deletingComment === id) {
+        parts.push(el('div', { class: 'confirm', role: 'alertdialog', 'aria-label': t('deleteComment') }, el('p', { text: t('deleteCommentSaid') }),
+          el('div', { class: 'row' }, el('button', { type: 'button', class: 'danger', 'data-focus': `confirm-${id}`, text: t('deleteComment'), onclick: () => deleteComment(comment) }),
+            el('button', { type: 'button', 'data-focus': `keep-${id}`, text: t('cancel'), onclick: () => { deletingComment = null; drawHistory(); historyBox.querySelector(`[data-focus="delete-${id}"]`)?.focus(); } }))));
+      } else if (editingComment !== id) {
+        const action = (text, focus, onclick, extra = {}) => el('button', { type: 'button', class: 'link', 'data-focus': focus, text, onclick, ...extra });
+        parts.push(el('div', { class: 'comment-actions' },
+          mayComment() && action(t('reply'), `reply-${id}`, () => reply(comment)),
+          action(t('copyCommentLink'), `copy-${id}`, () => copyCommentLink(id)),
+          mine && mayComment() && action(t('edit'), `edit-${id}`, () => editComment(comment)),
+          mine && mayComment() && action(t('delete'), `delete-${id}`, () => { deletingComment = id; drawHistory(); historyBox.querySelector(`[data-focus="confirm-${id}"]`)?.focus(); })));
+      }
+      return el('li', { class: `history-item comment${linkedComment() === id ? ' linked' : ''}`, id: `comment-${id}`, 'data-comment': id }, face(comment.person), el('div', { class: 'comment-body' }, parts));
+    }
+
+    /** A comment's Markdown as elements: never HTML of the person's. A mention is the person's name as it is now. */
+    function drawMarkdown(body, mentions) {
+      const named = new Map(mentions.map(person => [person.id, person]));
+      const inline = nodes => nodes.map(node => {
+        switch (node.t) {
+          case 'text': return document.createTextNode(node.text);
+          case 'br': return el('br');
+          case 'strong': return el('strong', {}, inline(node.c));
+          case 'em': return el('em', {}, inline(node.c));
+          case 'del': return el('del', {}, inline(node.c));
+          case 'code': return el('code', { text: node.text });
+          case 'a': return el('a', { href: node.href, target: '_blank', rel: 'noopener noreferrer nofollow' }, inline(node.c));
+          case 'mention': { const person = named.get(node.id) ?? board.people.find(one => one.id === node.id); return el('span', { class: 'mention', 'data-person': node.id }, el('bdi', { text: `@${nameOf(person)}` })); }
+          default: return null;
+        }
+      });
+      const blocks = nodes => nodes.map(node => {
+        switch (node.t) {
+          case 'p': return el('p', {}, inline(node.c));
+          case 'h': return el(`h${node.level + 3}`, {}, inline(node.c));
+          case 'quote': return el('blockquote', {}, blocks(node.c));
+          case 'pre': return el('pre', { dir: 'ltr' }, el('code', { text: node.text }));
+          case 'ul': return el('ul', {}, node.items.map(item => el('li', {}, inline(item))));
+          case 'ol': return el('ol', { start: String(node.start) }, node.items.map(item => el('li', {}, inline(item))));
+          default: return null;
+        }
+      });
+      return blocks(markdown.parse(body));
+    }
+
+    /**
+     * A box to write a comment in: Markdown with a formatting bar, and @ offering the board's members. A mention is shown
+     * as @ and the person's name while typed, and kept as their id when saved. Ctrl+Enter (⌘+Enter) saves; Escape leaves
+     * an edit, or closes the list of people.
+     */
+    function commentEditor({ body = '', label, save, cancel }) {
+      const mentioned = markdown.mentions(id => personOf(id).name);
+      const handle = mentioned.handle;
+      const typed = mentioned.written(body);
+      const listId = `mentions-${Math.random().toString(36).slice(2)}`;
+      const area = el('textarea', { class: 'comment-input', dir: 'auto', rows: cancel ? '3' : '2', maxlength: '16384', 'aria-label': label, placeholder: t('writeComment'),
+        'aria-autocomplete': 'list', 'aria-controls': listId, 'aria-expanded': 'false' });
+      area.value = typed;
+      const people = el('ul', { class: 'mention-list', id: listId, role: 'listbox', 'aria-label': t('mentionSomeone'), hidden: true });
+      let offered = [], active = 0, asked = null;
+      /** The @ being typed before the caret, and the board's members whose names hold what follows it. */
+      const offer = () => {
+        const before = area.value.slice(0, area.selectionStart);
+        const at = /(?:^|\s)@([^@\n]{0,40})$/.exec(before);
+        const query = at?.[1].toLocaleLowerCase() ?? null;
+        offered = query === null ? [] : board.members.map(id => personOf(id)).filter(person => person.name !== '?' && person.name.toLocaleLowerCase().includes(query.trim())).slice(0, 8);
+        if (query !== null && /\s$/.test(query) && !offered.some(person => person.name.toLocaleLowerCase().startsWith(query.trim()) && query.trim())) offered = [];
+        asked = query === null ? null : before.length - query.length - 1;
+        active = Math.min(active, Math.max(offered.length - 1, 0));
+        people.hidden = !offered.length;
+        area.setAttribute('aria-expanded', String(offered.length > 0));
+        people.replaceChildren(...offered.map((person, index) => el('li', { role: 'option', id: `${listId}-${index}`, 'aria-selected': String(index === active), 'data-person': person.id,
+          onpointerdown: event => { event.preventDefault(); pick(person); } }, el('span', { class: 'face', 'aria-hidden': 'true' }, initials(person.name)), el('bdi', { text: person.name }))));
+        if (offered.length) area.setAttribute('aria-activedescendant', `${listId}-${active}`); else area.removeAttribute('aria-activedescendant');
+      };
+      const pick = person => {
+        const end = area.selectionStart;
+        const start = asked ?? end;
+        area.setRangeText(`@${handle(person)} `, start, end, 'end');
+        offered = []; offer();
+        area.focus();
+      };
+      /** Wraps what is selected in a mark, or starts each selected line with one. */
+      const format = (mark, lines = false) => {
+        const { selectionStart: start, selectionEnd: end, value } = area;
+        if (lines) {
+          const from = value.lastIndexOf('\n', start - 1) + 1;
+          const chosen = value.slice(from, end).split('\n').map((line, index) => `${mark === '1. ' ? `${index + 1}. ` : mark}${line}`).join('\n');
+          area.setRangeText(chosen, from, end, 'select');
+        } else if (mark === 'link') {
+          const text = value.slice(start, end) || t('linkText');
+          area.setRangeText(`[${text}](https://)`, start, end, 'end');
+          area.setSelectionRange(start + text.length + 3, start + text.length + 11);
+        } else {
+          const text = value.slice(start, end);
+          area.setRangeText(`${mark}${text}${mark}`, start, end, 'select');
+          if (!text) area.setSelectionRange(start + mark.length, start + mark.length);
+        }
+        area.focus();
+      };
+      const tool = (text, name, onclick) => el('button', { type: 'button', class: 'tool', 'aria-label': name, title: name, text, onclick });
+      const tools = el('div', { class: 'toolbar', role: 'toolbar', 'aria-label': t('formatting') },
+        tool('B', t('bold'), () => format('**')), tool('I', t('italic'), () => format('_')), tool('S', t('strikethrough'), () => format('~~')),
+        tool('</>', t('code'), () => format('`')), tool('🔗', t('link'), () => format('link')), tool('•', t('bulletedList'), () => format('- ', true)),
+        tool('1.', t('numberedList'), () => format('1. ', true)), tool('❝', t('quote'), () => format('> ', true)),
+        tool('@', t('mentionSomeone'), () => { area.setRangeText(`${area.selectionStart && !/\s/.test(area.value[area.selectionStart - 1]) ? ' ' : ''}@`, area.selectionStart, area.selectionEnd, 'end'); area.focus(); offer(); }));
+      let saving = false;
+      const saveButton = el('button', { type: 'button', class: 'primary', text: t('save'), onclick: () => submit() });
+      const stored = () => mentioned.kept(area.value);
+      const submit = async () => {
+        if (saving || !area.value.trim()) return;
+        saving = true; saveButton.disabled = true;
+        const done = await save(stored());
+        saving = false; saveButton.disabled = false;
+        if (done && !cancel) { area.value = ''; mentioned.clear(); fit(); unfold(element.contains(document.activeElement)); }
+      };
+      const fit = () => { if (!area.isConnected) return; area.style.height = 'auto'; area.style.height = `${Math.min(area.scrollHeight, 320)}px`; };
+      area.addEventListener('input', () => { fit(); offer(); });
+      area.addEventListener('click', offer);
+      area.addEventListener('focus', fit);
+      area.addEventListener('blur', () => { offered = []; people.hidden = true; area.setAttribute('aria-expanded', 'false'); });
+      area.addEventListener('keydown', event => {
+        if (offered.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); active = (active + (event.key === 'ArrowDown' ? 1 : offered.length - 1)) % offered.length; offer(); return; }
+        if (offered.length && (event.key === 'Enter' || event.key === 'Tab') && !event.isComposing) { event.preventDefault(); pick(offered[active]); return; }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (offered.length) { offered = []; people.hidden = true; area.setAttribute('aria-expanded', 'false'); }
+          else if (cancel) cancel();
+          else area.blur();
+          return;
+        }
+        if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); submit(); }
+      });
+      queueMicrotask(fit);
+      // The box for a new comment opens its formatting bar and its Save once it is pressed or holds text, as it starts
+      // as one line to write in; an edit's are always open.
+      const element = el('div', { class: `comment-editor${cancel ? ' active' : ''}` }, tools, area, people,
+        el('div', { class: 'row' }, saveButton, cancel ? el('button', { type: 'button', text: t('cancel'), onclick: () => cancel() }) : null));
+      const unfold = on => { if (!cancel) element.classList.toggle('active', on || Boolean(area.value.trim())); };
+      element.addEventListener('focusin', () => unfold(true));
+      // Folded once the press that took focus away is over: folding while the pointer is down would move what it is on,
+      // and the press would land on nothing.
+      element.addEventListener('focusout', event => {
+        if (element.contains(event.relatedTarget)) return;
+        const fold = () => unfold(element.contains(document.activeElement));
+        if (pressing) addEventListener('pointerup', () => setTimeout(fold), { once: true, capture: true }); else fold();
+      });
+      return { element, area,
+        /** Opens with a mention of a person at its start, the caret after it. */
+        mention(person) {
+          const said = `@${handle(person)} `;
+          if (!area.value.startsWith(said)) area.value = `${said}${area.value}`;
+          area.focus(); area.setSelectionRange(area.value.length, area.value.length); fit();
+        } };
+    }
+
+    /** A new comment: on the card's history at once once saved. */
+    async function postComment(text) {
+      const id = opened;
+      const made = await write('POST', `cards/${id}/comments`, { body: text });
+      if (!made) return false;
+      if (cardHistory?.card === id && !cardHistory.comments.some(one => one.id === made.id)) { cardHistory.comments.unshift(made); drawHistory(); }
+      return true;
+    }
+    function editComment(comment) {
+      editingComment = comment.id;
+      deletingComment = null;
+      const stop = () => { editingComment = null; editEditor = null; drawHistory(); historyBox.querySelector(`[data-focus="edit-${comment.id}"]`)?.focus(); };
+      editEditor = commentEditor({ body: comment.body, label: t('editComment'), cancel: stop, save: async text => {
+        const made = await write('PATCH', `comments/${comment.id}`, { body: text });
+        if (!made) return false;
+        replaceComment(made);
+        stop();
+        return true;
+      } });
+      drawHistory();
+      editEditor.area.focus();
+      editEditor.area.setSelectionRange(editEditor.area.value.length, editEditor.area.value.length);
+    }
+    async function deleteComment(comment) {
+      deletingComment = null;
+      const gone = await write('DELETE', `comments/${comment.id}`);
+      if (gone && cardHistory) cardHistory.comments = cardHistory.comments.filter(one => one.id !== comment.id);
+      drawHistory();
+      historyBox.querySelector('.comment-input, .details')?.focus();
+    }
+    async function react(comment, emoji, on) {
+      const made = await write('PUT', `comments/${comment.id}/reactions`, { emoji, on });
+      if (made) replaceComment(made);
+    }
+    function replaceComment(made) {
+      if (!cardHistory) return;
+      cardHistory.comments = cardHistory.comments.map(one => one.id === made.id ? made : one);
+      drawHistory();
+    }
+    /** Reply: the comment box opens mentioning the comment's author, when they are still on the board. */
+    function reply(comment) {
+      if (!composerEditor) return;
+      if (board.members.includes(comment.person.id)) composerEditor.mention({ id: comment.person.id, name: personOf(comment.person.id).name });
+      else composerEditor.area.focus();
+    }
+    /** A comment's address, as gtmworks shows it (the frame's, not the Add-on's own), copied. */
+    async function copyCommentLink(id) {
+      const link = new URL(commentAddress(id), document.baseURI).href.replace('/plan/addon/', '/plan/');
+      try { await navigator.clipboard.writeText(link); say(t('commentLinkCopied')); } catch { say(link); }
+    }
+    /** The open card watched, or no longer: the person's own. */
+    function watchCard(card) {
+      card.watching = !card.watching;
+      draw();
+      const watching = card.watching;
+      write('PUT', () => `cards/${card.id}/watching`, { watching });
+    }
 
     // ---------- dragging a list or a Plan card ----------
     function startDrag(event, source, kind) {
@@ -1404,8 +1792,23 @@
       onclick: () => { if (shareOpen) closeShare(); else openShare(); } });
     const share = el('div', { class: 'share', id: 'share', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'share-title', hidden: true });
     const askButton = el('button', { type: 'button', class: 'ask-button', id: 'ask-button', text: t('askToJoin'), onclick: () => askToJoin() });
+    // Watching the whole board (#1376): the person's own, its eye beside the board's name while they watch it.
+    const watchBoardButton = el('button', { type: 'button', class: 'watch-board', id: 'watch-board', 'aria-pressed': 'false', text: t('watch'), onclick: () => {
+      if (!board) return;
+      board.watching = !board.watching;
+      drawBoardWatch();
+      const watching = board.watching;
+      write('PUT', `boards/${boardId}/watching`, { watching });
+    } });
+    function drawBoardWatch() {
+      const watching = Boolean(board?.watching);
+      watchBoardButton.setAttribute('aria-pressed', String(watching));
+      watchBoardButton.textContent = watching ? `◉ ${t('watchingButton')}` : t('watch');
+      watchBoardButton.title = watching ? t('watchingBoard') : t('watchBoard');
+      watchBoardButton.setAttribute('aria-label', watching ? t('watchingBoard') : t('watchBoard'));
+    }
     if (!visiting) {
-      tools.append(isAdmin ? visibilityButton : visibilityText, visibilityMenu, shareButton);
+      tools.append(watchBoardButton, isAdmin ? visibilityButton : visibilityText, visibilityMenu, shareButton);
       if (!me.member) tools.append(askButton);
       boardPage.append(share);
     }

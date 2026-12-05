@@ -7,6 +7,7 @@ import { adminsAlone, cameThroughGate, uuid, visitor, visitorPath } from './cont
 import { frameReader } from './frames.mjs';
 import { Refused } from './refused.mjs';
 import { colours } from './labels.mjs';
+import { reactions } from './comments.mjs';
 
 // The Plan board Add-on (ADR 0045, spec #1365, #1366): a program of its own, built into its own image and run as its own
 // container on the install's network with no published port. People reach it only through gtmworks's web server, under
@@ -38,7 +39,7 @@ const escape=(/** @type {string} */ text)=>text.replace(/[&<>"']/g,mark=>`&#${ma
 
 // The Add-on's own files, read once: its script, its look and gtmworks's design values (scripts/plan-board-tokens.mjs).
 /** @type {Record<string,{type:string,body:Buffer}>} */
-const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8']]
+const files=Object.fromEntries([['/app.js','text/javascript; charset=utf-8'],['/markdown.js','text/javascript; charset=utf-8'],['/app.css','text/css; charset=utf-8'],['/tokens.css','text/css; charset=utf-8']]
  .map(([path,type])=>[path,{type,body:readFileSync(join(here,'public',path.slice(1)))}]));
 
 const roleWords=/** @type {const} */({admin:'roleAdmin',member:'roleMember',observer:'roleObserver'});
@@ -57,17 +58,19 @@ function page(at,title,body,canChange=writes(at.role)) {
  const said=JSON.stringify(catalogues[at.language]).replace(/</g,'\\u003c');
  return `<!doctype html><html lang="${at.language}" dir="${at.language==='ar'?'rtl':'ltr'}" style="color-scheme:${scheme}"><head><meta charset="utf-8">`
   +`<meta name="viewport" content="width=device-width, initial-scale=1"><base href="${escape(at.prefix)}/"><title>${escape(title)}</title>`
-  +`<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css"><script src="app.js" defer></script></head>`
+  +`<link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="app.css"><script src="markdown.js" defer></script><script src="app.js" defer></script></head>`
   +`<body data-plan-board-version="${escape(version)}" data-role="${escape(at.role)}" data-can-change="${canChange}">${body}`
   +`<script type="application/json" id="words">${said}</script>`
   +`<script type="application/json" id="colours">${JSON.stringify(colours)}</script>`
+  +`<script type="application/json" id="reactions">${JSON.stringify(reactions)}</script>`
   +`<p class="status" id="status" role="status" aria-live="polite"></p>`
   +`<p class="hint" id="shortcuts-hint">${escape(t('shortcutsHint'))}</p>`
   +`<div class="shortcuts" id="shortcuts" role="dialog" aria-modal="false" aria-labelledby="shortcuts-title" hidden>`
   +`<h2 id="shortcuts-title">${escape(t('shortcutsTitle'))}</h2><dl><dt><kbd>?</kbd></dt><dd>${escape(t('shortcutHelp'))}</dd>`
   +`<dt><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></dt><dd>${escape(t('shortcutArrows'))}</dd>`
   +`<dt><kbd>Space</kbd></dt><dd>${escape(t('shortcutSpace'))}</dd>`
-  +`<dt><kbd>Esc</kbd></dt><dd>${escape(t('shortcutEscape'))}</dd></dl>`
+  +`<dt><kbd>Esc</kbd></dt><dd>${escape(t('shortcutEscape'))}</dd>`
+  +`<dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>${escape(t('shortcutComment'))}</dd></dl>`
   +`<button type="button" id="shortcuts-close">${escape(t('close'))}</button></div></body></html>`;
 }
 /**
@@ -213,6 +216,15 @@ const routes=[
  ['POST',new RegExp(`^/api/boards/${id}/labels$`,'i'),async(store,by,[board],request)=>[201,await store.makeLabel(by,board,await bodyOf(request))]],
  ['PATCH',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label],request)=>[200,await store.changeLabel(by,label,await bodyOf(request))]],
  ['DELETE',new RegExp(`^/api/labels/${id}$`,'i'),async(store,by,[label])=>[200,await store.deleteLabel(by,label)]],
+ // A Plan card's comments and history, and watching a card or a board (#1376). Watching is the person's own, so a Viewer
+ // watches too; who may comment is the store's to say.
+ ['GET',new RegExp(`^/api/cards/${id}/history$`,'i'),async(store,by,[card])=>[200,await store.history(by,card)]],
+ ['POST',new RegExp(`^/api/cards/${id}/comments$`,'i'),async(store,by,[card],request)=>[201,await store.addComment(by,card,await bodyOf(request))]],
+ ['PATCH',new RegExp(`^/api/comments/${id}$`,'i'),async(store,by,[comment],request)=>[200,await store.editComment(by,comment,await bodyOf(request))]],
+ ['DELETE',new RegExp(`^/api/comments/${id}$`,'i'),async(store,by,[comment])=>[200,await store.deleteComment(by,comment)]],
+ ['PUT',new RegExp(`^/api/comments/${id}/reactions$`,'i'),async(store,by,[comment],request)=>[200,await store.react(by,comment,await bodyOf(request))]],
+ ['PUT',new RegExp(`^/api/cards/${id}/watching$`,'i'),async(store,by,[card],request)=>[200,await store.watchCard(by,card,await bodyOf(request))],true],
+ ['PUT',new RegExp(`^/api/boards/${id}/watching$`,'i'),async(store,by,[board],request)=>[200,await store.watchBoard(by,board,await bodyOf(request))],true],
  // A person's own colour-blind mode: theirs alone, so a Viewer sets it too.
  ['PUT',/^\/api\/me\/settings$/,async(store,by,_,request)=>[200,await store.changeSettings(by,await bodyOf(request))],true],
 ];

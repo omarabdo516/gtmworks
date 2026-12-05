@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef } from 'react';
 // loads is written into the address bar as the frame's address (/c/<slug>/plan/<page>), replacing the entry the browser
 // already made for the page inside, so back and forward walk the Add-on's pages once each and reload and a shared link
 // open the same one; a page that changes its address in place (an open Plan card, #1372) fires `planboard:address` on its
-// window, and the address bar follows it the same way. Keyboard focus goes into the page once it has loaded, unless the person had put it elsewhere in
+// window, and the address bar follows it the same way; a fragment in the frame's address (a comment's link) is passed to the
+// page inside once it has loaded. Keyboard focus goes into the page once it has loaded, unless the person had put it elsewhere in
 // gtmworks's frame, so a key pressed reaches the Add-on; Tab reaches it from the frame as any control.
 // The frame is same-origin with no sandbox: an official Add-on is trusted in the browser as gtmworks's own code (ADR 0045 item 6, #1402).
 export function PlanBoardFrame({title,frame,addon,page}:{title:string,frame:string,addon:string,page:string}) {
@@ -21,6 +22,9 @@ export function PlanBoardFrame({title,frame,addon,page}:{title:string,frame:stri
    window.location.assign(shown.href);
    return;
   }
+  // A link to a place on a page, a Plan card's comment (#1376), reaches the page inside: its address is the frame's, and
+  // only the page inside knows the place. The fragment is given to it before the address bar follows the page.
+  if(window.location.hash&&!shown.hash) at.location.replace(`${shown.pathname}${shown.search}${window.location.hash}`);
   const follow=()=>{
    let now:Location;
    try { now=at.location; } catch { return; }

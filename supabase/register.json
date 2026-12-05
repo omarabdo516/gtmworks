@@ -543,6 +543,18 @@
     "list_watchers": {
      "why": "Who watches a list of a Plan board, each person their own (#1380), for the notifications they are sent about it."
     },
+    "comments": {
+     "why": "What people write on a Plan card, its Markdown and the board members it mentions, with who wrote it and when it was last edited (#1376): about people (ADR 0045)."
+    },
+    "comment_reactions": {
+     "why": "The emoji each person reacted to a Plan card's comment with, one of a fixed set (#1376)."
+    },
+    "card_watchers": {
+     "why": "Who watches a Plan card, each person their own (#1376), for the reminders and notifications they are sent about it."
+    },
+    "board_watchers": {
+     "why": "Who watches a Plan board, each person their own (#1376), for the notifications they are sent about it."
+    },
     "activity": {
      "why": "Every change people make on a Plan board, with who made it, when, and the values before and after (#1368): the board's activity, a card's history, notifications and undo are read from it."
     },

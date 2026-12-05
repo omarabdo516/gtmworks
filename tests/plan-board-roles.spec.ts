@@ -113,7 +113,7 @@ test('through the gate, every role on a board is refused what it may not do, and
   expect((await call(owner.request,'PATCH',`boards/${board}`,{visibility:'company'})).body).toEqual({id:board,visibility:'company'});
 
   // A Company board: every Member of the Company reads it; who is not on it changes nothing and asks to join.
-  expect((await call(outsider.request,'GET',`boards/${board}`)).body.you).toEqual({role:null,member:false});
+  expect((await call(outsider.request,'GET',`boards/${board}`)).body.you).toEqual({role:null,member:false,mayComment:false});
   expect((await call(outsider.request,'GET','boards')).body.map((one:{id:string})=>one.id)).toContain(board);
   for(const [method,path,body] of changeCards) expect(await call(outsider.request,method,path,body),`reader ${method} ${path}`).toEqual({status:403,body:{error:'readOnly'}});
   for(const [method,path,body] of changeBoard) expect(await call(outsider.request,method,path,body),`reader ${method} ${path}`).toEqual({status:403,body:{error:'adminOnly'}});
@@ -231,7 +231,7 @@ test('through the gate, an Admin invites by name or email, changes roles, remove
   const requests=(await call(admin.request,'GET',`boards/${board}/members`)).body.requests;
   expect(requests.map((one:{id:string,name:string})=>[one.id,one.name])).toEqual([[people.agent1,'وكيل المحتوى']]);
   expect((await call(admin.request,'PUT',`boards/${board}/requests/${people.agent1}`,{role:'observer'})).body).toMatchObject({id:people.agent1,role:'observer'});
-  expect((await call(outsider.request,'GET',`boards/${board}`)).body.you).toEqual({role:'observer',member:true});
+  expect((await call(outsider.request,'GET',`boards/${board}`)).body.you).toEqual({role:'observer',member:true,mayComment:false});
   expect((await call(admin.request,'PUT',`boards/${board}/requests/${people.agent1}`,{role:'observer'})).status).toBe(404);
   // Declined, the request is gone and nobody is added.
   expect((await call(admin.request,'DELETE',`boards/${board}/members/${people.agent1}`)).status).toBe(200);
